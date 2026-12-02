@@ -5,7 +5,7 @@ import { MAX_INPUT_BATCH, isLoopback, validToken } from '../protocol/index.js';
 import { DEFAULT_PORT } from './host/common.js';
 import { connectHost } from './host/supervisor.js';
 import { alive, readSession } from './host/state.js';
-import { count, emit, Failure, nextFor, nextStep, quote, receipt, row, sessionCommand, size, writeText } from './output.js';
+import { count, emit, Failure, formatRemoteStatus, nextFor, nextStep, quote, receipt, row, sessionCommand, size, writeText } from './output.js';
 
 type Args = Record<string, any> & { command: string; json: boolean; name: string };
 
@@ -231,6 +231,6 @@ export async function cmdRemoteStatus(args: Args): Promise<number> {
     metrics = await client.status();
   } catch (error) { throw clientFailure(error, target); }
   emit(args, { session: { url: target.url, state: 'ready', capabilities, metrics } },
-    [row('URL', target.url), row('State', 'ready'), row('Backend', capabilities.backend), row('Resolution', `${capabilities.width}x${capabilities.height}`), row('Frames encoded', metrics.frames_encoded)].join('\n'));
+    args.json ? '' : formatRemoteStatus(target.url, capabilities, metrics, args));
   return 0;
 }

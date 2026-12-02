@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { after, test } from 'node:test';
 import { buildSync } from 'esbuild';
 
@@ -13,7 +14,7 @@ const directory = mkdtempSync(join(root, '.cli-test-'));
 after(() => rmSync(directory, { recursive: true, force: true }));
 const bundle = buildSync({
   stdin: {
-    contents: "export { commands } from './src/cli/commands.ts'; export { parseCommand } from './src/cli/parser.ts'; export { Session, resolveBackend } from './src/cli/host/supervisor.ts'; export { cmdRun } from './src/cli/host/session_commands.ts'; export { formatReady } from './src/cli/output.ts'; export { planSetup } from './src/cli/host/setup.ts';",
+    contents: "export { commands } from './src/cli/commands.ts'; export { parseCommand } from './src/cli/parser.ts'; export { Session, resolveBackend } from './src/cli/host/supervisor.ts'; export { cmdRun } from './src/cli/host/session_commands.ts'; export { formatReady, nextStep } from './src/cli/output.ts'; export { planSetup } from './src/cli/host/setup.ts';",
     resolveDir: root,
   },
   bundle: true,
@@ -25,7 +26,7 @@ const bundle = buildSync({
 });
 const bundlePath = join(directory, 'parser.mjs');
 writeFileSync(bundlePath, bundle.outputFiles[0].contents);
-const { commands, parseCommand, Session, resolveBackend, cmdRun, formatReady, planSetup } = await import(pathToFileURL(bundlePath).href);
+const { commands, parseCommand, Session, resolveBackend, cmdRun, formatReady, nextStep, planSetup } = await import(pathToFileURL(bundlePath).href);
 
 test('every metadata example parses through the command parser', () => {
   for (const [name, command] of Object.entries(commands)) {
@@ -192,6 +193,31 @@ test('startup output points a public direct TLS session at --bind when it stays 
   assert.ok(!proxy.includes('pass --bind'));
   assert.ok(!formatReady({ ...base, public: false, url: 'http://127.0.0.1:8080', bind: '127.0.0.1' }, {}).includes('Listening'));
   assert.ok(formatReady({ ...base, public: false, url: 'http://0.0.0.0:8080', bind: '0.0.0.0' }, {}).includes('use a loopback port publish or SSH tunnel'));
+});
+
+test('styled hints preserve printable arguments and never suggest a different path', () => {
+  const tty = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
+  const previous = Object.fromEntries(['TERM', 'FORCE_COLOR', 'NO_COLOR'].map(key => [key, process.env[key]]));
+  try {
+    Object.defineProperty(process.stderr, 'isTTY', { value: true, configurable: true });
+    process.env.TERM = 'xterm';
+    process.env.FORCE_COLOR = '1';
+    delete process.env.NO_COLOR;
+    const command = "screen-relay screenshot --token-file 'my token'";
+    const styled = nextStep('Check\nthe screen', command);
+    const plain = stripVTControlCharacters(styled);
+    assert.notEqual(styled, plain);
+    assert.equal(plain, `\n  Check the screen:\n    ${command}`);
+    const omitted = nextStep('Check the screen', command.replace('my token', 'my\ttoken'));
+    assert.match(omitted, /Command omitted/);
+    assert.ok(!omitted.includes('screen-relay screenshot'));
+  } finally {
+    if (tty) Object.defineProperty(process.stderr, 'isTTY', tty);
+    else delete process.stderr.isTTY;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
 });
 
 test('--json failures write one JSON line to stderr and nothing to stdout', () => {
