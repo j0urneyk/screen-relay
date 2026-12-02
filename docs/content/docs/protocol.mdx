@@ -19,8 +19,13 @@ These commands assume the default address and a session bound to `127.0.0.1` wit
 For a session with a token:
 
 1. Run `screen-relay status --json` on the VM to find its `tokenFile` path. Add `--name NAME` for a named session.
-2. Replace `/path/to/token` with that path, and add `-H "Authorization: Bearer $(cat /path/to/token)"` to each request.
-3. Use the HTTPS origin if the session uses TLS.
+2. In a POSIX shell, replace `/path/to/token` with the `tokenFile` path. If the session uses TLS, use its HTTPS origin instead of the loopback URL:
+
+   ```sh
+   sed 's/^/Authorization: Bearer /' "/path/to/token" | curl -fsS -H @- http://127.0.0.1:8080/capabilities
+   ```
+
+   For other authenticated requests, keep the `sed` command and `-H @-` so `curl` reads the header from stdin. To send a request body, use `--data-binary @FILE` for a file or `--data-raw` for literal text, as in the [clipboard example](#read-and-set-the-clipboard).
 
 ## Send input
 
@@ -44,7 +49,7 @@ Replace the URL and [save the session token in a private file](/docs/remote-acce
 
 ```sh
 curl -fsS http://127.0.0.1:8080/clipboard
-curl -fsS --data-binary 'Hello from the API' http://127.0.0.1:8080/clipboard
+curl -fsS --data-raw 'Hello from the API' http://127.0.0.1:8080/clipboard
 ```
 
 A write returns `{"length":N}`, the number of bytes set, and an empty body clears the clipboard. The clipboard works while another client owns input, like a screenshot. Text is limited to 256 KiB and cannot contain NUL characters. To paste the text into an app, send the paste keys afterward, such as `screen-relay key ctrl+v`.

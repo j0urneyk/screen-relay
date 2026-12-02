@@ -128,10 +128,12 @@ A grant gives someone part of a session for a limited time without giving them t
 
 Neither scope can read or set the clipboard, take a screenshot over HTTP, send `POST /input`, or create and revoke grants.
 
-1. Create the grant from a machine that has the token. This example creates a watch grant that lasts 10 minutes. Without `ttl`, a grant lasts 3600 seconds, which is also the maximum.
+Run these commands in a POSIX shell. Replace `/path/to/token` with the `tokenFile` path from `screen-relay status --json` on the VM, or the path to [your private copy](#control-a-session-from-your-laptop).
+
+1. Create a watch grant that lasts 10 minutes. Without `ttl`, a grant lasts 3600 seconds, which is also the maximum.
 
    ```sh
-   curl -s -X POST -H "Authorization: Bearer $(cat ./token)" "https://desktop.example.com/grants/watch?ttl=600"
+   sed 's/^/Authorization: Bearer /' "/path/to/token" | curl -fsS -X POST -H @- "https://desktop.example.com/grants/watch?ttl=600"
    ```
 
    The response has this shape:
@@ -151,10 +153,10 @@ Neither scope can read or set the clipboard, take a screenshot over HTTP, send `
 
    The viewer removes the fragment from the address bar, as it does for the session token. A watch link shows the desktop with no **Take control** button. A control link can take and release control, but it has no clipboard sync, and its stats panel shows no engine metrics.
 
-3. To end the grant early, revoke it with its `id`:
+3. To end the grant early, replace `ID` with the grant's `id` and use the same session token file:
 
    ```sh
-   curl -s -X DELETE -H "Authorization: Bearer $(cat ./token)" "https://desktop.example.com/grants/ID"
+   sed 's/^/Authorization: Bearer /' "/path/to/token" | curl -fsS -X DELETE -H @- "https://desktop.example.com/grants/ID"
    ```
 
 Add `connections=1` to create a grant that opens only one WebSocket, such as `?ttl=120&connections=1`. Its connection stays open, and once the grant has been used, a copied link fails to connect: the engine refuses its WebSocket handshake.
