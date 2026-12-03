@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/audio.hpp"
 #include "core/capture.hpp"
 #include "core/clipboard.hpp"
 #include "core/input.hpp"
@@ -24,12 +25,15 @@ bool validText(const std::string& text);
 std::string jsonString(const std::string& text);
 /** The WebSocket a request target opens. */
 enum class Socket : uint8_t { none, watch, stream, take, control };
-/** A request target: the socket it opens, and whether a /stream also wants clipboard notices. */
+/** A request target: the socket it opens, and whether a /stream also wants clipboard notices or audio. */
 struct Target {
   Socket socket = Socket::none;
-  bool clipboard = false;
+  bool clipboard = false, audio = false;
 };
-/** Classifies /stream?view=1, /stream, /stream?take=1, /stream?clipboard=1, /stream?take=1&clipboard=1, and /control; any other target opens Socket::none. */
+/**
+ * Classifies /stream?view=1, /stream, /stream?take=1, /stream?clipboard=1, /stream?take=1&clipboard=1, and /control.
+ * A /stream target may end with audio=1 as its last parameter. Any other target opens Socket::none.
+ */
 Target viewerTarget(const std::string& target);
 /** What opening a socket does to the sockets already open. */
 struct ConnectionPlan {
@@ -51,5 +55,7 @@ bool cursorMessage(std::vector<uint8_t>& out, size_t pre, uint32_t generation, c
 void controlReady(std::vector<uint8_t>& out, size_t pre, uint32_t generation, uint16_t width, uint16_t height);
 /** Tells a controlling /stream viewer that the desktop clipboard changed; it reads the text from /clipboard. */
 void clipboardNotice(std::vector<uint8_t>& out, size_t pre, uint32_t generation);
+/** One Opus packet for a /stream opened with audio=1; false when the packet must not be sent. */
+bool audioMessage(std::vector<uint8_t>& out, size_t pre, uint32_t generation, const AudioPacket& packet);
 void inputReply(std::vector<uint8_t>& out, size_t pre, uint32_t generation, uint32_t sequence, InputStatus status);
 }  // namespace relay

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio.hpp"
 #include "clipboard.hpp"
 #include "config.hpp"
 #include "core/capture.hpp"
@@ -22,14 +23,14 @@
 
 namespace relay {
 struct HttpResponse {
-  unsigned char body[2048], input[max_input_batch * 16];
+  unsigned char body[4096], input[max_input_batch * 16];
   size_t length, input_length, input_expected;
   std::vector<uint8_t>* image;
   std::string* upload;
   size_t offset;
   Socket socket;
   uint64_t upload_expected, grant_id;
-  bool image_headers, clipboard, input_reply, input_headers, closing;
+  bool image_headers, clipboard, audio, input_reply, input_headers, closing;
   unsigned reply_status, image_status;
   const char* image_type;
 };
@@ -59,6 +60,11 @@ struct Server {
     std::optional<CursorImage> pending_cursor;
     bool last_write_cursor = false;
     bool clipboard_notices = false, clipboard_pending = false;
+    /// Audio packets waiting for this viewer, sent ahead of video; only the service thread touches them.
+    bool audio = false;
+    std::deque<AudioPacket> audio_pending;
+    uint64_t audio_dropped = 0;
+    AudioHub* audio_hub = nullptr;
     size_t buffered_stream_bytes = 0;
     uint32_t stream_notsent_lowat = 0;
     uint64_t flow_timer_due_us = 0;
@@ -87,6 +93,9 @@ struct Server {
   Screenshot screenshot;
   lws* screenshot_client = nullptr;
   ClipboardWorker clipboard;
+  std::unique_ptr<AudioHub> audio;
+  lws* audio_client = nullptr;
+  uint64_t audio_deadline_us = 0;
   std::atomic<bool> clipboard_changed{false};
   bool control_ready = false;
   uint32_t control_generation = 0;
@@ -101,7 +110,9 @@ struct Server {
   explicit Server(Config settings);
   Stream* streamFor(lws* wsi);
   ConnectionPlan planConnection(Socket socket, bool grant);
-  int startStream(lws* wsi, Socket socket, const ConnectionPlan& plan, bool clipboardNotices);
+  int startStream(lws* wsi, Socket socket, const ConnectionPlan& plan, bool clipboardNotices, bool audio);
+  /// Moves captured audio packets to every listening viewer and sets the encoder bitrate for the slowest one.
+  void distributeAudio();
   void release();
   void endStream(lws* wsi);
   void endControl();

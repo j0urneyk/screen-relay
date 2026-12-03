@@ -36,6 +36,7 @@ unsigned clipboardLength(const std::string& text, uint64_t& length) {
   if (!unsignedNumber(text, length)) return HTTP_STATUS_BAD_REQUEST;
   return length > max_clipboard_bytes ? HTTP_STATUS_REQ_ENTITY_TOO_LARGE : 0;
 }
+Target classify(const std::string& target);
 namespace {
 /// Length of the UTF-8 sequence at i, or 0 when it is invalid, overlong, a surrogate, or past U+10FFFF.
 size_t utf8Length(const std::string& text, size_t i) {
@@ -75,7 +76,24 @@ std::string jsonString(const std::string& text) {
   }
   return out + '"';
 }
-Target viewerTarget(const std::string& target) {
+Target viewerTarget(const std::string& text) {
+  std::string target = text;
+  bool audio = false;
+  for (const char* suffix : {"?audio=1", "&audio=1"}) {
+    const size_t length = std::strlen(suffix);
+    if (target.size() > length && target.compare(target.size() - length, length, suffix) == 0) {
+      target.resize(target.size() - length);
+      audio = true;
+      if ((suffix[0] == '?') == (target.find('?') != std::string::npos)) return {};
+      break;
+    }
+  }
+  Target parsed = classify(target);
+  if (audio && (parsed.socket == Socket::control || parsed.socket == Socket::none)) return {};
+  parsed.audio = audio;
+  return parsed;
+}
+Target classify(const std::string& target) {
   if (target == "/stream?view=1") return {Socket::watch, false};
   if (target == "/stream") return {Socket::stream, false};
   if (target == "/stream?clipboard=1") return {Socket::stream, true};
@@ -128,6 +146,14 @@ void controlReady(std::vector<uint8_t>& out, size_t pre, uint32_t generation, ui
   put(p+16, 4, 4); put(p+20, width, 2); put(p+22, height, 2);
 }
 void clipboardNotice(std::vector<uint8_t>& out, size_t pre, uint32_t generation) { start(out, pre, 20, 7, generation); }
+bool audioMessage(std::vector<uint8_t>& out, size_t pre, uint32_t generation, const AudioPacket& a) {
+  if (!a.sequence || a.data.empty() || a.data.size() > 1275) return false;
+  auto* p = start(out, pre, 32 + a.data.size(), 8, generation);
+  put(p+12, a.sequence, 4); put(p+16, 12 + a.data.size(), 4);
+  put(p+20, a.captured_us, 8); put(p+28, audio_frame_samples, 2); p[30] = audio_channels;
+  std::memcpy(p+32, a.data.data(), a.data.size());
+  return true;
+}
 void inputReply(std::vector<uint8_t>& out, size_t pre, uint32_t generation, uint32_t sequence, InputStatus status) {
   auto* p = start(out, pre, 21, 5, generation);
   put(p+12, sequence, 4); put(p+16, 1, 4);

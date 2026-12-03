@@ -60,6 +60,7 @@ int main(int argc, char** argv) {
     clipboard = backend.clipboard([&s] { s.clipboard_changed = true; s.wake->cancel(); });
   } catch (const std::exception& error) { std::cerr << "Clipboard unavailable: " << error.what() << '\n'; }
   s.clipboard.start(std::move(clipboard), [wake = s.wake] { wake->cancel(); });
+  s.audio = std::make_unique<relay::AudioHub>(backend.audio, [wake = s.wake] { wake->cancel(); });
   heartbeatContext=s.context;
   lws_sul_schedule(s.context, 0, &heartbeat, heartbeatTick, 100000);
   int result = 0;
@@ -77,7 +78,7 @@ int main(int argc, char** argv) {
     }
     s.expireGrants();
   }
-  s.end(); s.streams[0]->capture.stop(); s.screenshot.stop(); s.clipboard.stop(); s.input.reset();
+  s.end(); s.streams[0]->capture.stop(); s.screenshot.stop(); s.clipboard.stop(); s.audio.reset(); s.input.reset();
   const auto stats=s.streams[0]->capture.stats();
   std::cerr << "capture_stats captures=" << stats.captures << " encoded=" << stats.encoded
             << " capture_ns=" << stats.capture_ns << " convert_ns=" << stats.convert_ns << " encode_ns=" << stats.encode_ns << '\n';
