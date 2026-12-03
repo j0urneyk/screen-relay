@@ -1,4 +1,8 @@
 #include "core/audio.hpp"
+#include "server/audio.hpp"
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -62,6 +66,47 @@ void feed(AudioFramer& framer, const std::vector<float>& samples, unsigned chann
     framer.push(samples.data() + at * channels, count, channels, rate, time);
     at += count;
   }
+}
+/** Plays a 1 kHz tone at 44.1 kHz in 10 ms chunks on its own thread, like a backend. */
+std::atomic<int> fake_running{0}, fake_starts{0};
+std::atomic<bool> fake_fail{false};
+class FakeSource final : public AudioSource {
+ public:
+  ~FakeSource() override { stop(); }
+  void start(AudioSink sink) override {
+    if (fake_fail) throw std::runtime_error("no output device");
+    ++fake_starts; ++fake_running;
+    stopping = false;
+    worker = std::thread([this, sink] {
+      const auto chunk = tone(1000, 44100, 441, 2);
+      auto next = std::chrono::steady_clock::now();
+      while (!stopping) {
+        const uint64_t at = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(next.time_since_epoch()).count());
+        sink(chunk.data(), 441, 2, 44100, at);
+        next += std::chrono::milliseconds(10);
+        std::this_thread::sleep_until(next);
+      }
+    });
+  }
+  void stop() override {
+    if (!worker.joinable()) return;
+    stopping = true; worker.join(); --fake_running;
+  }
+ private:
+  std::thread worker;
+  std::atomic<bool> stopping{false};
+};
+std::unique_ptr<AudioSource> fakeFactory() { return std::make_unique<FakeSource>(); }
+template <class Predicate>
+bool eventually(Predicate predicate, int ms) {
+  for (int waited = 0; waited < ms; waited += 10) {
+    if (predicate()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return predicate();
+}
+uint64_t steadyUs() {
+  return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 }  // namespace
 
@@ -187,6 +232,63 @@ int main() {
     const auto [amplitude, snr] = fit(decoded, 4800, decoded.size(), 1000);
     std::printf("opus %u bps: %zu bytes/s, 1 kHz amplitude %.3f, SNR %.1f dB\n", bps, bytes, amplitude, snr);
     assert(std::fabs(amplitude - 0.5) < 0.04 && snr > 25 && bytes < bps / 8 * 1.2);
+  }
+#endif
+  {
+    AudioHub none(nullptr, {});
+    assert(!none.available() && none.record(1000) == AudioHub::Record::unavailable);
+  }
+#ifdef RELAY_TEST_OPUS
+  // The hub runs capture only while someone listens, shares one encoder, and records by time.
+  {
+    std::atomic<int> wakes{0};
+    AudioHub hub(fakeFactory, [&] { ++wakes; });
+    assert(hub.available());
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    assert(fake_running == 0 && fake_starts == 0);
+    hub.subscribe();
+    assert(eventually([&] { return wakes > 5; }, 2000));
+    std::vector<AudioPacket> packets;
+    assert(eventually([&] { for (auto& p : hub.take()) packets.push_back(std::move(p)); return packets.size() >= 20; }, 2000));
+    for (size_t i = 1; i < packets.size(); ++i) {
+      assert(packets[i].sequence == packets[i - 1].sequence + 1);
+      assert(packets[i].captured_us == packets[i - 1].captured_us + 10000);
+    }
+    const auto age = int64_t(steadyUs()) - int64_t(packets.back().captured_us);
+    assert(age >= 0 && age < 200000);
+    hub.setBitrate(48000);
+    // A recording while streaming: 300 ms of the tone, ready after the window and its margin.
+    const uint64_t asked = steadyUs();
+    assert(hub.record(300) == AudioHub::Record::started && hub.record(300) == AudioHub::Record::busy);
+    assert(!hub.recordReady(steadyUs()));
+    assert(eventually([&] { return hub.recordReady(steadyUs()); }, 2000));
+    const uint64_t waited = steadyUs() - asked;
+    assert(waited >= 300000 + AudioHub::record_margin_us && waited < 1000000);
+    std::string error;
+    const auto wav = hub.finishRecord(error);
+    assert(error.empty() && wav.size() == 44 + 300 * 48 * 4);
+    std::vector<float> left;
+    for (size_t i = 44; i + 3 < wav.size(); i += 4) left.push_back(float(int16_t(wav[i] | (wav[i + 1] << 8))) / 32768.0f);
+    const auto [amplitude, snr] = fit(left, 1000, left.size() - 1000, 1000);
+    std::printf("hub recording: 1 kHz amplitude %.3f, SNR %.1f dB\n", amplitude, snr);
+    assert(std::fabs(amplitude - 0.5) < 0.01 && snr > 60);
+    // The last listener leaving stops capture after the idle delay, not before.
+    hub.unsubscribe();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    assert(fake_running == 1);
+    assert(eventually([&] { return fake_running == 0; }, 3000));
+    // A recording alone starts capture again.
+    assert(hub.record(200) == AudioHub::Record::started);
+    assert(eventually([&] { return hub.recordReady(steadyUs()); }, 3000) && fake_starts == 2);
+    assert(hub.finishRecord(error).size() == 44 + 200 * 48 * 4);
+    // A backend that fails to start ends the pending recording with its error.
+    assert(eventually([&] { return fake_running == 0; }, 4000));
+    fake_fail = true;
+    assert(hub.record(200) == AudioHub::Record::started);
+    assert(eventually([&] { return hub.recordReady(steadyUs()); }, 2000));
+    assert(hub.finishRecord(error).empty() && error == "no output device");
+    assert(hub.metrics().find("\"audio_error\":\"no output device\"") != std::string::npos);
+    fake_fail = false;
   }
 #endif
   std::puts("audio tests passed");

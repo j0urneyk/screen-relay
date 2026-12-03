@@ -100,10 +100,10 @@ build/color-test: tests/unit/color-test.cpp src/engine/core/color.cpp src/engine
 test-color: build/color-test
 	./build/color-test
 
-AUDIO_TEST_SRCS = src/engine/core/audio.cpp src/engine/server/audio.cpp src/engine/server/wire.cpp src/engine/server/config.cpp $(AUDIO_SRCS)
+AUDIO_TEST_SRCS = src/engine/core/audio.cpp src/engine/server/audio.cpp $(AUDIO_SRCS)
 build/audio-test: tests/unit/audio-test.cpp $(AUDIO_TEST_SRCS) src/engine/core/audio.hpp src/engine/server/audio.hpp build/backends
 	mkdir -p build
-	$(CXX) -Isrc/engine $(CXXFLAGS) $(if $(AUDIO_BACKENDS),-DRELAY_TEST_OPUS) $(shell pkg-config --cflags $(AUDIO_PKGS) $(PLATFORM_PKGS) libwebsockets) tests/unit/audio-test.cpp $(AUDIO_TEST_SRCS) -o $@ $(shell pkg-config --libs $(AUDIO_PKGS) $(PLATFORM_PKGS) libwebsockets) $(if $(filter windows,$(BACKENDS)),-lbcrypt)
+	$(CXX) -Isrc/engine $(CXXFLAGS) $(if $(AUDIO_BACKENDS),-DRELAY_TEST_OPUS $(shell pkg-config --cflags $(AUDIO_PKGS))) tests/unit/audio-test.cpp $(AUDIO_TEST_SRCS) -o $@ $(if $(AUDIO_BACKENDS),$(shell pkg-config --libs $(AUDIO_PKGS)))
 
 test-audio: build/audio-test
 	./build/audio-test

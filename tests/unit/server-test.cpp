@@ -181,6 +181,18 @@ int main() {
   assert(target("/stream?view=1", Socket::watch, false) && target("/stream", Socket::stream, false));
   assert(target("/stream?clipboard=1", Socket::stream, true) && target("/stream?take=1", Socket::take, false));
   assert(target("/stream?take=1&clipboard=1", Socket::take, true) && target("/control", Socket::control, false));
+  const auto listening = [](const char* text, Socket socket, bool clipboard) {
+    const auto parsed = viewerTarget(text);
+    return parsed.socket == socket && parsed.clipboard == clipboard && parsed.audio;
+  };
+  assert(listening("/stream?audio=1", Socket::stream, false) && listening("/stream?view=1&audio=1", Socket::watch, false));
+  assert(listening("/stream?take=1&audio=1", Socket::take, false) && listening("/stream?clipboard=1&audio=1", Socket::stream, true));
+  assert(listening("/stream?take=1&clipboard=1&audio=1", Socket::take, true));
+  assert(!viewerTarget("/stream").audio && !viewerTarget("/stream?view=1").audio);
+  for (const char* text : {"/control?audio=1", "/control&audio=1", "/stream&audio=1", "/stream?view=1?audio=1", "/stream?audio=1&audio=1",
+                           "/stream?audio=1&view=1", "/stream?audio=0", "/stream?view=1&audio=1&audio=1", "/?audio=1"}) {
+    assert(target(text, Socket::none, false));
+  }
   for (const char* text : {"/", "/stream?view=0", "/stream?view=1&x=2", "/control?view=1", "/stream?control=1",
                            "/stream?take=0", "/control?take=1", "/stream?view=1&take=1", "/stream?clipboard=0",
                            "/stream?view=1&clipboard=1", "/control?clipboard=1", "/stream?clipboard=1&take=1"}) {
@@ -234,6 +246,21 @@ int main() {
   }
   assert(jsonString("a\"b\\c\n\t\r\x01\xe2\x9c\x93") == "\"a\\\"b\\\\c\\n\\t\\r\\u0001\xe2\x9c\x93\"");
   assert(jsonString("x\xffy\xe2\x9c") == "\"x\\ufffdy\\ufffd\\ufffd\"");
+  {
+    AudioPacket packet;
+    packet.sequence = 5; packet.captured_us = 0x0001020304050607ull; packet.data = {0xfc, 0xff, 0xfe};
+    std::vector<uint8_t> message;
+    assert(audioMessage(message, 2, 9, packet));
+    const uint8_t expected[] = {0, 0, 'N', 'S', 'L', '1', 1, 8, 0, 0, 0, 0, 0, 9, 0, 0, 0, 5, 0, 0, 0, 15,
+                                0, 1, 2, 3, 4, 5, 6, 7, 0x01, 0xe0, 2, 0, 0xfc, 0xff, 0xfe};
+    assert(message == std::vector<uint8_t>(expected, expected + sizeof(expected)));
+    packet.sequence = 0;
+    assert(!audioMessage(message, 0, 9, packet));
+    packet.sequence = 1; packet.data.assign(1276, 0);
+    assert(!audioMessage(message, 0, 9, packet));
+    packet.data.clear();
+    assert(!audioMessage(message, 0, 9, packet));
+  }
   {
     std::vector<uint8_t> notice;
     clipboardNotice(notice, 1, 9);

@@ -91,9 +91,11 @@ class API_AVAILABLE(macos(13.0)) MacAudio final : public AudioSource {
       config.excludesCurrentProcessAudio = YES;
       config.sampleRate = audio_rate;
       config.channelCount = audio_channels;
-      // The stream must carry video too; keep it to a tiny image once a second.
+      // The stream must carry video too; keep it to a tiny image. A long frame interval saves little and costs
+      // audio: at one frame a second ScreenCaptureKit delivered 0.23% fewer samples than its timestamps claimed,
+      // a wavering pitch, while at 60 the sample count matched exactly.
       config.width = 2; config.height = 2;
-      config.minimumFrameInterval = CMTimeMake(1, 1);
+      config.minimumFrameInterval = CMTimeMake(1, 60);
       config.queueDepth = 3;
       config.showsCursor = NO;
       output = [[RelayAudioOutput alloc] init];

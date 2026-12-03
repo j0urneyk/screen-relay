@@ -1,8 +1,6 @@
 #include "audio.hpp"
-#include "wire.hpp"
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <cmath>
 #include <iostream>
 
@@ -12,6 +10,15 @@ uint64_t nowUs() {
   return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 constexpr uint64_t retry_us = 3000000;
+/// A JSON string for an error message; control characters become spaces.
+std::string quoted(const std::string& text) {
+  std::string out = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') out += '\\';
+    out += uint8_t(c) < 0x20 ? ' ' : c;
+  }
+  return out + '"';
+}
 }  // namespace
 
 AudioHub::AudioHub(Factory factory, std::function<void()> wake)
@@ -101,7 +108,7 @@ std::string AudioHub::metrics() {
          ",\"audio_dropped\":" + std::to_string(packets_dropped_) +
          ",\"audio_restarts\":" + std::to_string(framer_.restarts()) +
          ",\"audio_starts\":" + std::to_string(starts_) +
-         ",\"audio_error\":" + (error_.empty() ? std::string("null") : jsonString(error_));
+         ",\"audio_error\":" + (error_.empty() ? std::string("null") : quoted(error_));
 }
 
 void AudioHub::deliver(const float* samples, size_t frames, unsigned channels, unsigned rate, uint64_t captured_us) {
@@ -111,8 +118,6 @@ void AudioHub::deliver(const float* samples, size_t frames, unsigned channels, u
     if (!running_) return;
     before = packets_encoded_;
     input_frames_ += frames;
-    static const bool trace = std::getenv("RELAY_AUDIO_TRACE") != nullptr;
-    if (trace) std::cerr << "audio-in frames=" << frames << " ch=" << channels << " rate=" << rate << " t=" << captured_us << " now=" << nowUs() << '\n';
     for (size_t i = 0; i < frames * channels; ++i) input_peak_ = std::max(input_peak_, std::fabs(samples[i]));
     const uint64_t now = nowUs();
     last_input_age_us_ = now > captured_us ? now - captured_us : 0;
