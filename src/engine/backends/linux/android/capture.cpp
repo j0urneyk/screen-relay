@@ -377,6 +377,7 @@ class AndroidCaptureSource final : public CaptureSource {
             const uint8_t* prev_to_copy = nullptr;
             const uint8_t* same_to_copy = nullptr;
             uint64_t prev_present_ms = 0;
+            uint64_t same_present_ms = 0;
             uint64_t copy_seq = 0;
             {
               std::lock_guard<std::mutex> lock(mtx_);
@@ -413,9 +414,10 @@ class AndroidCaptureSource final : public CaptureSource {
                   pending_settle_ = true;
                 } else if (cur_px_ == px) {
                   same_to_copy = px;
+                  same_present_ms = nowMs();
                   copy_seq = seq;
                   cur_seq_ = seq;
-                  last_present_ms_ = nowMs();
+                  last_present_ms_ = same_present_ms;
                   pending_settle_ = false;
                 } else {
                   cur_px_ = px;
@@ -438,6 +440,7 @@ class AndroidCaptureSource final : public CaptureSource {
                 frame_cv_.notify_all();
               }
             } else if (same_to_copy) {
+              waitForSwiftShaderStable(same_to_copy, width_, height_, same_present_ms, stop_, stop_wake_.handle());
               swizzleRgbaToBgra(same_to_copy, scratch.data(), total);
               std::lock_guard<std::mutex> lock(mtx_);
               if (copy_seq > published_seq_) {

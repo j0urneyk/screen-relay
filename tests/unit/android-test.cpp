@@ -210,9 +210,27 @@ void testSwizzleRgbaToBgra() {
   }
 }
 
+struct RecordingFence final : relay::InputFence {
+  bool called = false;
+  bool applied = true;
+  size_t dropped = 0;
+
+  void complete(bool ok, size_t drop_count) override {
+    called = true;
+    applied = ok;
+    dropped = drop_count;
+  }
+};
+
 void testInputFifoSecurityAndProtocol() {
   TempDir root;
   ScopedEnv size_env("RELAY_ANDROID_SIZE", "320x240");
+
+  const auto checkFence = [](relay::InputBackend& input, bool expected_applied, const char* msg) {
+    auto fence = std::make_shared<RecordingFence>();
+    input.fence(fence);
+    require(fence->called && fence->applied == expected_applied && fence->dropped == 0, msg);
+  };
 
   {
     const std::string world_dir = root.path + "/world";
@@ -221,6 +239,30 @@ void testInputFifoSecurityAndProtocol() {
     ScopedEnv fifo_env("RELAY_ANDROID_INPUT_FIFO", world_dir + "/input.fifo");
     auto input = relay::android::makeInputBackend();
     require(!input->typeText('A'), "world-writable parent directory must be rejected");
+    checkFence(*input, false, "fence must report failure after rejected typeText FIFO open");
+    checkFence(*input, true, "fence must reset failure state after completing");
+
+    input->pressKey(29);
+    checkFence(*input, false, "fence must report failure when pressKey cannot open FIFO");
+
+    input->releaseKey(29);
+    checkFence(*input, false, "fence must report failure when releaseKey cannot open FIFO");
+
+    input->pressKey(29);
+    input->cancel();
+    require(!input->typeText(0x00E9), "non-ASCII Unicode should still return false after cancel");
+    checkFence(*input, true, "cancel must clear stale failure before next owner batch");
+
+    input->pressButton(1);
+    input->move(20, 30);
+    input->releaseButton(1);
+    checkFence(*input, false, "fence must report failure when pointer button cannot open FIFO");
+
+    input->pressButton(3);
+    checkFence(*input, false, "fence must report failure when right click cannot open FIFO");
+
+    input->scroll(0, 2);
+    checkFence(*input, false, "fence must report failure when scroll cannot open FIFO");
   }
 
   {
@@ -267,6 +309,7 @@ void testInputFifoSecurityAndProtocol() {
     require(input->typeText('\n'), "newline should succeed");
     require(input->typeText('\t'), "tab should succeed");
     require(!input->typeText(0x00E9), "non-ASCII Unicode should return false");
+    checkFence(*input, true, "valid FIFO writes and unsupported Unicode rejection must keep fence applied=true");
 
     struct stat st {};
     require(::lstat(fifo_path.c_str(), &st) == 0 && S_ISFIFO(st.st_mode), "FIFO should be created");
@@ -278,6 +321,7 @@ void testInputFifoSecurityAndProtocol() {
     input->releaseButton(1);
     input->pressKey(*input->nativeKey(0xE0));
     input->releaseKey(*input->nativeKey(0xE0));
+    checkFence(*input, true, "valid pointer and key FIFO writes must complete fence with applied=true");
 
     const int rfd = ::open(fifo_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     require(rfd >= 0, "opening FIFO for read failed");
@@ -295,6 +339,48 @@ void testInputFifoSecurityAndProtocol() {
     require(output.find("U 30 40\n") != std::string::npos, "missing U 30 40");
     require(output.find("K 113 1\n") != std::string::npos, "missing Ctrl down");
     require(output.find("K 113 0\n") != std::string::npos, "missing Ctrl up");
+
+    const std::string full_dir = root.path + "/full";
+    require(::mkdir(full_dir.c_str(), 0700) == 0, "mkdir full dir failed");
+    const std::string full_fifo = full_dir + "/input.fifo";
+    ScopedEnv full_env("RELAY_ANDROID_INPUT_FIFO", full_fifo);
+    auto full_input = relay::android::makeInputBackend();
+    full_input->move(5, 6);
+    full_input->pressButton(1);
+    checkFence(*full_input, true, "initial pressButton(1) on empty FIFO should succeed");
+    bool saw_failure = false;
+    for (int i = 0; i < 40000 && !saw_failure; ++i) {
+      full_input->move(10 + (i & 7), 20);
+      auto fence = std::make_shared<RecordingFence>();
+      full_input->fence(fence);
+      if (!fence->applied) saw_failure = true;
+    }
+    require(saw_failure, "full FIFO EAGAIN on drag must report fence applied=false");
+
+    full_input->releaseButton(1);
+    checkFence(*full_input, false, "releaseButton(1) on full FIFO must report fence applied=false");
+
+    const int full_rfd = ::open(full_fifo.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    require(full_rfd >= 0, "opening full FIFO for drain failed");
+    char drain[4096];
+    std::string head;
+    size_t drained = 0;
+    for (;;) {
+      const ssize_t rn = ::read(full_rfd, drain, sizeof(drain));
+      if (rn <= 0) break;
+      if (head.size() < 64) head.append(drain, static_cast<size_t>(rn));
+      drained += static_cast<size_t>(rn);
+    }
+    require(drained > 4096, "queued FIFO bytes must survive EAGAIN without silent reopen drop");
+    require(head.find("D 5 6\n") == 0, "first queued event must remain intact after EAGAIN");
+
+    full_input->releaseButton(1);
+    checkFence(*full_input, true, "retry releaseButton(1) after draining FIFO must succeed");
+    const ssize_t rn = ::read(full_rfd, drain, sizeof(drain) - 1);
+    ::close(full_rfd);
+    require(rn > 0, "expected U event after retry releaseButton(1)");
+    drain[rn] = '\0';
+    require(std::string(drain).find("U ") != std::string::npos, "missing retried U line after drain");
   }
 }
 
@@ -415,6 +501,36 @@ void testCaptureRoundtripExtraFdsAndReusedMemfd() {
   require(f2.data != nullptr, "reused memfd frame null");
   require(f2.data[0] == 0x80 && f2.data[1] == 0x40 && f2.data[2] == 120 && f2.data[3] == 0xFF,
           "reused memfd stream stayed frozen instead of latching updated pixels");
+
+  {
+    void* ptr = ::mmap(nullptr, raw_sz, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+    require(ptr != MAP_FAILED, "mmap reused memfd for tear test failed");
+    auto* px = static_cast<uint8_t*>(ptr);
+    const size_t half = raw_sz / 2;
+    for (size_t i = 0; i < half; i += 4) {
+      px[i + 0] = 0x10; px[i + 1] = 0x20; px[i + 2] = 0x30; px[i + 3] = 0xFF;
+    }
+    for (size_t i = half; i < raw_sz; i += 4) {
+      px[i + 0] = 0x90; px[i + 1] = 0x80; px[i + 2] = 0x70; px[i + 3] = 0xFF;
+    }
+    sendFds(client, {mfd});
+    std::thread finisher([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(6));
+      for (size_t i = half; i < raw_sz; i += 4) {
+        px[i + 0] = 0x10; px[i + 1] = 0x20; px[i + 2] = 0x30; px[i + 3] = 0xFF;
+      }
+    });
+    require(waitAck(client), "did not receive ack for mid-render reused memfd");
+    finisher.join();
+    ::munmap(ptr, raw_sz);
+
+    require(source->drainDamage(), "settled mid-render reused memfd must report damage");
+    const auto ft = source->capture();
+    const size_t last = raw_sz - 4;
+    require(ft.data[0] == 0x30 && ft.data[1] == 0x20 && ft.data[2] == 0x10 && ft.data[3] == 0xFF &&
+            ft.data[last + 0] == 0x30 && ft.data[last + 1] == 0x20 && ft.data[last + 2] == 0x10 && ft.data[last + 3] == 0xFF,
+            "mid-render reused memfd must settle before copying to avoid torn frames");
+  }
 
   const int mfd2 = makeMemfd(raw_sz, 0xAA, 0xBB, 0xCC, 0xFF);
   sendFds(client, {mfd2});

@@ -61,22 +61,19 @@ class AndroidInputBackend final : public InputBackend {
 
   void pressButton(unsigned button) override {
     if (button == 1) {
-      down_ = true;
       char buf[64];
       std::snprintf(buf, sizeof(buf), "D %d %d\n", x_, y_);
-      sendLine(buf);
+      if (sendLine(buf)) down_ = true;
     } else if (button == 3) {
-      pressKey(4);
-      releaseKey(4);
+      sendLine("K 4 1\nK 4 0\n");
     }
   }
 
   void releaseButton(unsigned button) override {
     if (button == 1 && down_) {
-      down_ = false;
       char buf[64];
       std::snprintf(buf, sizeof(buf), "U %d %d\n", x_, y_);
-      sendLine(buf);
+      if (sendLine(buf)) down_ = false;
     }
   }
 
@@ -98,10 +95,19 @@ class AndroidInputBackend final : public InputBackend {
 
   void resetLocks() override {}
   void fence(std::shared_ptr<InputFence> mark) override {
-    if (mark) mark->complete(true, 0);
+    bool applied = true;
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      applied = !failed_;
+      failed_ = false;
+    }
+    if (mark) mark->complete(applied, 0);
   }
   size_t pending() const override { return 0; }
-  void cancel() override {}
+  void cancel() override {
+    std::lock_guard<std::mutex> lock(mtx_);
+    failed_ = false;
+  }
   void flush() override {}
   std::pair<uint16_t, uint16_t> dimensions() const override { return {width_, height_}; }
   const char* name() const override { return "android"; }
@@ -139,18 +145,38 @@ class AndroidInputBackend final : public InputBackend {
 
   bool sendLine(const char* line) {
     std::lock_guard<std::mutex> lock(mtx_);
-    if (!ensureOpen()) return false;
+    if (!ensureOpen()) {
+      failed_ = true;
+      return false;
+    }
     const size_t len = std::strlen(line);
-    if (::write(fifo_fd_, line, len) == static_cast<ssize_t>(len)) return true;
+    auto tryWrite = [&]() -> int {
+      ssize_t n = 0;
+      do {
+        n = ::write(fifo_fd_, line, len);
+      } while (n < 0 && errno == EINTR);
+      if (n == static_cast<ssize_t>(len)) return 0;
+      return n < 0 ? errno : EIO;
+    };
+    const int err = tryWrite();
+    if (err == 0) return true;
+    if (err == EAGAIN || err == EWOULDBLOCK) {
+      failed_ = true;
+      return false;
+    }
     ::close(fifo_fd_);
     fifo_fd_ = -1;
-    if (!ensureOpen()) return false;
-    return ::write(fifo_fd_, line, len) == static_cast<ssize_t>(len);
+    if (!ensureOpen() || tryWrite() != 0) {
+      failed_ = true;
+      return false;
+    }
+    return true;
   }
 
   uint16_t width_ = 720, height_ = 1520;
   int x_ = 360, y_ = 760;
   bool down_ = false;
+  bool failed_ = false;
   int fifo_fd_ = -1;
   std::string fifo_path_;
   std::mutex mtx_;
