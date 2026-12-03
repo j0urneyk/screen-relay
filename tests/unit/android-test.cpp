@@ -1,0 +1,451 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "backends/linux/android/android.hpp"
+#include "core/input.hpp"
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/timerfd.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+void require(bool ok, const char* message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+struct ScopedEnv {
+  std::string name;
+  bool had = false;
+  std::string previous;
+
+  ScopedEnv(const char* key, const std::string& value) : name(key) {
+    if (const char* old = std::getenv(key)) {
+      had = true;
+      previous = old;
+    }
+    ::setenv(key, value.c_str(), 1);
+  }
+
+  explicit ScopedEnv(const char* key) : name(key) {
+    if (const char* old = std::getenv(key)) {
+      had = true;
+      previous = old;
+    }
+    ::unsetenv(key);
+  }
+
+  ~ScopedEnv() {
+    if (had) ::setenv(name.c_str(), previous.c_str(), 1);
+    else ::unsetenv(name.c_str());
+  }
+};
+
+struct TempDir {
+  std::string path;
+
+  TempDir() {
+    char tmpl[] = "/tmp/relay-android-test-XXXXXX";
+    char* created = ::mkdtemp(tmpl);
+    require(created != nullptr, "mkdtemp failed");
+    path = created;
+    require(::chmod(path.c_str(), 0700) == 0, "chmod temp dir failed");
+  }
+
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+int makeMemfd(size_t size, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  const int fd = ::memfd_create("android-test-frame", MFD_CLOEXEC);
+  require(fd >= 0, "memfd_create failed");
+  require(::ftruncate(fd, static_cast<off_t>(size)) == 0, "ftruncate failed");
+  void* ptr = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  require(ptr != MAP_FAILED, "mmap memfd failed");
+  auto* px = static_cast<uint8_t*>(ptr);
+  for (size_t i = 0; i < size; i += 4) {
+    px[i + 0] = r;
+    px[i + 1] = g;
+    px[i + 2] = b;
+    px[i + 3] = a;
+  }
+  ::munmap(ptr, size);
+  return fd;
+}
+
+void fillMemfd(int fd, size_t size, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  void* ptr = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  require(ptr != MAP_FAILED, "mmap memfd for refill failed");
+  auto* px = static_cast<uint8_t*>(ptr);
+  for (size_t i = 0; i < size; i += 4) {
+    px[i + 0] = r;
+    px[i + 1] = g;
+    px[i + 2] = b;
+    px[i + 3] = a;
+  }
+  ::munmap(ptr, size);
+}
+
+void sendFds(int client, const std::vector<int>& fds) {
+  char byte = 'F';
+  iovec iov{&byte, 1};
+  std::vector<char> cbuf(CMSG_SPACE(sizeof(int) * fds.size()), 0);
+  msghdr msg{};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = cbuf.data();
+  msg.msg_controllen = cbuf.size();
+  cmsghdr* cm = CMSG_FIRSTHDR(&msg);
+  cm->cmsg_level = SOL_SOCKET;
+  cm->cmsg_type = SCM_RIGHTS;
+  cm->cmsg_len = CMSG_LEN(sizeof(int) * fds.size());
+  std::memcpy(CMSG_DATA(cm), fds.data(), sizeof(int) * fds.size());
+  require(::sendmsg(client, &msg, MSG_NOSIGNAL) == 1, "sendmsg failed");
+}
+
+bool waitAck(int client, int timeout_ms = 2000) {
+  pollfd pfd{client, POLLIN, 0};
+  if (::poll(&pfd, 1, timeout_ms) <= 0) return false;
+  char ack = 0;
+  return ::recv(client, &ack, 1, 0) == 1;
+}
+
+int listenUnix(const std::string& path) {
+  const int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  require(s >= 0, "server socket failed");
+  sockaddr_un sa{};
+  sa.sun_family = AF_UNIX;
+  require(path.size() < sizeof(sa.sun_path), "socket path too long");
+  std::memcpy(sa.sun_path, path.c_str(), path.size() + 1);
+  require(::bind(s, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0, "bind failed");
+  require(::listen(s, 4) == 0, "listen failed");
+  return s;
+}
+
+void testConfiguredSize() {
+  {
+    ScopedEnv unset("RELAY_ANDROID_SIZE");
+    const auto [w, h] = relay::android::configuredSize();
+    require(w == 720 && h == 1520, "default size should be 720x1520");
+  }
+  {
+    ScopedEnv valid("RELAY_ANDROID_SIZE", "1081x2401");
+    const auto [w, h] = relay::android::configuredSize();
+    require(w == 1080 && h == 2400, "odd dimensions should round down to even");
+  }
+  {
+    ScopedEnv low("RELAY_ANDROID_SIZE", "100x100");
+    const auto [w, h] = relay::android::configuredSize();
+    require(w == 720 && h == 1520, "below-min size should fall back to default");
+  }
+  {
+    ScopedEnv high("RELAY_ANDROID_SIZE", "20000x20000");
+    const auto [w, h] = relay::android::configuredSize();
+    require(w == 720 && h == 1520, "above-max size should fall back to default");
+  }
+  {
+    ScopedEnv trailing("RELAY_ANDROID_SIZE", "1080x2400px");
+    const auto [w, h] = relay::android::configuredSize();
+    require(w == 720 && h == 1520, "trailing garbage should fall back to default");
+  }
+}
+
+void testHidKeyMapping() {
+  using relay::android::hidToAndroidKey;
+  require(hidToAndroidKey(0x04) == 29, "A should map to AKEYCODE_A (29)");
+  require(hidToAndroidKey(0x1D) == 54, "Z should map to AKEYCODE_Z (54)");
+  require(hidToAndroidKey(0x1E) == 8, "1 should map to AKEYCODE_1 (8)");
+  require(hidToAndroidKey(0x27) == 7, "0 should map to AKEYCODE_0 (7)");
+  require(hidToAndroidKey(0x28) == 66, "Enter should map to AKEYCODE_ENTER (66)");
+  require(hidToAndroidKey(0x29) == 111, "Escape should map to AKEYCODE_ESCAPE (111)");
+  require(hidToAndroidKey(0x39) == 115, "CapsLock should map to AKEYCODE_CAPS_LOCK (115)");
+  require(hidToAndroidKey(0x46) == 120, "PrintScreen should map to AKEYCODE_SYSRQ (120)");
+  require(hidToAndroidKey(0x4C) == 112, "Delete should map to AKEYCODE_FORWARD_DEL (112)");
+  require(hidToAndroidKey(0xE0) == 113, "ControlLeft should map to AKEYCODE_CTRL_LEFT (113)");
+  require(hidToAndroidKey(0xE1) == 59, "ShiftLeft should map to AKEYCODE_SHIFT_LEFT (59)");
+  require(hidToAndroidKey(0xE2) == 57, "AltLeft should map to AKEYCODE_ALT_LEFT (57)");
+  require(hidToAndroidKey(0xE3) == 117, "MetaLeft should map to AKEYCODE_META_LEFT (117)");
+  require(hidToAndroidKey(0xE4) == 114, "ControlRight should map to AKEYCODE_CTRL_RIGHT (114)");
+  require(hidToAndroidKey(0xE5) == 60, "ShiftRight should map to AKEYCODE_SHIFT_RIGHT (60)");
+  require(hidToAndroidKey(0xE6) == 58, "AltRight should map to AKEYCODE_ALT_RIGHT (58)");
+  require(hidToAndroidKey(0xE7) == 118, "MetaRight should map to AKEYCODE_META_RIGHT (118)");
+  require(hidToAndroidKey(0x3A) == 131, "F1 should map to AKEYCODE_F1 (131)");
+  require(hidToAndroidKey(0x45) == 142, "F12 should map to AKEYCODE_F12 (142)");
+  require(!hidToAndroidKey(0x00).has_value(), "unmapped usage 0x00 should return nullopt");
+}
+
+void testSwizzleRgbaToBgra() {
+  const size_t pixels = 19;
+  std::vector<uint8_t> src(pixels * 4), dst(pixels * 4, 0);
+  for (size_t i = 0; i < pixels; ++i) {
+    src[i * 4 + 0] = static_cast<uint8_t>(10 + i);
+    src[i * 4 + 1] = static_cast<uint8_t>(50 + i);
+    src[i * 4 + 2] = static_cast<uint8_t>(100 + i);
+    src[i * 4 + 3] = static_cast<uint8_t>(200 + i);
+  }
+  relay::android::swizzleRgbaToBgra(src.data(), dst.data(), pixels);
+  for (size_t i = 0; i < pixels; ++i) {
+    require(dst[i * 4 + 0] == src[i * 4 + 2] &&
+            dst[i * 4 + 1] == src[i * 4 + 1] &&
+            dst[i * 4 + 2] == src[i * 4 + 0] &&
+            dst[i * 4 + 3] == src[i * 4 + 3],
+            "RGBA-to-BGRA swizzle mismatch");
+  }
+}
+
+void testInputFifoSecurityAndProtocol() {
+  TempDir root;
+  ScopedEnv size_env("RELAY_ANDROID_SIZE", "320x240");
+
+  {
+    const std::string world_dir = root.path + "/world";
+    require(::mkdir(world_dir.c_str(), 0777) == 0, "mkdir world dir failed");
+    require(::chmod(world_dir.c_str(), 0777) == 0, "chmod world dir failed");
+    ScopedEnv fifo_env("RELAY_ANDROID_INPUT_FIFO", world_dir + "/input.fifo");
+    auto input = relay::android::makeInputBackend();
+    require(!input->typeText('A'), "world-writable parent directory must be rejected");
+  }
+
+  {
+    const std::string real_dir = root.path + "/real";
+    const std::string link_dir = root.path + "/linkdir";
+    require(::mkdir(real_dir.c_str(), 0700) == 0, "mkdir real dir failed");
+    require(::symlink(real_dir.c_str(), link_dir.c_str()) == 0, "symlink dir failed");
+    ScopedEnv fifo_env("RELAY_ANDROID_INPUT_FIFO", link_dir + "/input.fifo");
+    auto input = relay::android::makeInputBackend();
+    require(!input->typeText('A'), "symlink parent directory must be rejected");
+  }
+
+  {
+    const std::string priv_dir = root.path + "/priv_reg";
+    require(::mkdir(priv_dir.c_str(), 0700) == 0, "mkdir priv_reg failed");
+    const std::string reg_path = priv_dir + "/input.fifo";
+    std::ofstream(reg_path) << "not a fifo";
+    ScopedEnv fifo_env("RELAY_ANDROID_INPUT_FIFO", reg_path);
+    auto input = relay::android::makeInputBackend();
+    require(!input->typeText('A'), "regular file at FIFO path must be rejected");
+  }
+
+  {
+    const std::string priv_dir = root.path + "/priv_sym";
+    require(::mkdir(priv_dir.c_str(), 0700) == 0, "mkdir priv_sym failed");
+    const std::string target_fifo = priv_dir + "/real.fifo";
+    const std::string link_fifo = priv_dir + "/input.fifo";
+    require(::mkfifo(target_fifo.c_str(), 0600) == 0, "mkfifo target failed");
+    require(::symlink(target_fifo.c_str(), link_fifo.c_str()) == 0, "symlink fifo failed");
+    ScopedEnv fifo_env("RELAY_ANDROID_INPUT_FIFO", link_fifo);
+    auto input = relay::android::makeInputBackend();
+    require(!input->typeText('A'), "symlink at FIFO path must be rejected");
+  }
+
+  {
+    const std::string priv_dir = root.path + "/ok";
+    require(::mkdir(priv_dir.c_str(), 0700) == 0, "mkdir ok dir failed");
+    const std::string fifo_path = priv_dir + "/input.fifo";
+    ScopedEnv fifo_env("RELAY_ANDROID_INPUT_FIFO", fifo_path);
+    auto input = relay::android::makeInputBackend();
+    const auto dims = input->dimensions();
+    require(dims.first == 320 && dims.second == 240, "input dimensions should match RELAY_ANDROID_SIZE");
+    require(input->typeText('A'), "printable ASCII should succeed");
+    require(input->typeText('\n'), "newline should succeed");
+    require(input->typeText('\t'), "tab should succeed");
+    require(!input->typeText(0x00E9), "non-ASCII Unicode should return false");
+
+    struct stat st {};
+    require(::lstat(fifo_path.c_str(), &st) == 0 && S_ISFIFO(st.st_mode), "FIFO should be created");
+    require((st.st_mode & 0777) == 0600, "FIFO mode should be 0600");
+
+    input->move(10, 20);
+    input->pressButton(1);
+    input->move(30, 40);
+    input->releaseButton(1);
+    input->pressKey(*input->nativeKey(0xE0));
+    input->releaseKey(*input->nativeKey(0xE0));
+
+    const int rfd = ::open(fifo_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    require(rfd >= 0, "opening FIFO for read failed");
+    char buf[512];
+    const ssize_t n = ::read(rfd, buf, sizeof(buf) - 1);
+    ::close(rfd);
+    require(n > 0, "expected lines from FIFO");
+    buf[n] = '\0';
+    const std::string output(buf);
+    require(output.find("T 65\n") != std::string::npos, "missing T 65");
+    require(output.find("K 66 1\nK 66 0\n") != std::string::npos, "missing Enter for newline");
+    require(output.find("K 61 1\nK 61 0\n") != std::string::npos, "missing Tab for tab");
+    require(output.find("D 10 20\n") != std::string::npos, "missing D 10 20");
+    require(output.find("M 30 40\n") != std::string::npos, "missing M 30 40");
+    require(output.find("U 30 40\n") != std::string::npos, "missing U 30 40");
+    require(output.find("K 113 1\n") != std::string::npos, "missing Ctrl down");
+    require(output.find("K 113 0\n") != std::string::npos, "missing Ctrl up");
+  }
+}
+
+void testCaptureNoProducerAndFps() {
+  TempDir root;
+  ScopedEnv size_env("RELAY_ANDROID_SIZE", "320x240");
+  ScopedEnv sock_env("RELAY_ANDROID_SOCK", root.path + "/missing.sock");
+
+  const auto assertTimerInterval = [](unsigned requested_fps, long expected_ns, const char* label) {
+    require(relay::android::initializeNativeBackend("", requested_fps), "initializeNativeBackend failed");
+    auto source = relay::android::makeCaptureSource();
+    itimerspec ts{};
+    require(::timerfd_gettime(source->fd(), &ts) == 0, "timerfd_gettime failed");
+    const long actual_ns = ts.it_interval.tv_sec * 1000000000L + ts.it_interval.tv_nsec;
+    require(actual_ns == expected_ns, label);
+  };
+  assertTimerInterval(10, 100000000L, "10 fps should set 100ms timerfd interval");
+  assertTimerInterval(120, 1000000000L / 120L, "120 fps should set 120Hz timerfd interval");
+  assertTimerInterval(5, 1000000000L / 60L, "out-of-range fps should fall back to 60Hz timerfd interval");
+
+  require(relay::android::initializeNativeBackend("", 10), "initializeNativeBackend(10) failed");
+  auto source = relay::android::makeCaptureSource();
+  require(source->dimensions() == std::make_pair(320, 240), "dimensions mismatch");
+  require(source->pixelFormat() == relay::PixelFormat::BGRA, "pixelFormat mismatch");
+
+  const auto frame = source->capture();
+  require(frame.data != nullptr, "capture without producer must return a valid black frame, not null");
+  require(frame.width == 320 && frame.height == 240 && frame.stride == 320 * 4, "black frame geometry mismatch");
+  require(!source->drainDamage(), "static source with no producer must report no damage");
+
+  const auto t0 = std::chrono::steady_clock::now();
+  source.reset();
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  require(elapsed < 500, "capture teardown should finish promptly without waiting for retry sleep");
+}
+
+void testCaptureSocketSecurity() {
+  TempDir root;
+  const std::string world_dir = root.path + "/world_sock";
+  require(::mkdir(world_dir.c_str(), 0777) == 0, "mkdir world_sock failed");
+  require(::chmod(world_dir.c_str(), 0777) == 0, "chmod world_sock failed");
+  const std::string sock_path = world_dir + "/hw.sock";
+  const int srv = listenUnix(sock_path);
+
+  ScopedEnv size_env("RELAY_ANDROID_SIZE", "320x240");
+  ScopedEnv sock_env("RELAY_ANDROID_SOCK", sock_path);
+  require(relay::android::initializeNativeBackend("", 60), "init failed");
+
+  auto source = relay::android::makeCaptureSource();
+  pollfd pfd{srv, POLLIN, 0};
+  const int accepted = ::poll(&pfd, 1, 250);
+  source.reset();
+  ::close(srv);
+  require(accepted == 0, "capture must refuse to connect to socket in world-writable directory");
+}
+
+void testCaptureRoundtripExtraFdsAndReusedMemfd() {
+  TempDir root;
+  const std::string sock_path = root.path + "/hwcomposer.sock";
+  const int srv = listenUnix(sock_path);
+  const size_t raw_sz = 320u * 240u * 4u;
+
+  ScopedEnv size_env("RELAY_ANDROID_SIZE", "320x240");
+  ScopedEnv sock_env("RELAY_ANDROID_SOCK", sock_path);
+  require(relay::android::initializeNativeBackend("", 60), "init failed");
+
+  auto source = relay::android::makeCaptureSource();
+
+  pollfd apfd{srv, POLLIN, 0};
+  require(::poll(&apfd, 1, 2000) > 0, "capture source did not connect");
+  const int client = ::accept(srv, nullptr, nullptr);
+  require(client >= 0, "accept failed");
+
+  int pipe_fds[2] = {-1, -1};
+  require(::pipe(pipe_fds) == 0, "pipe failed");
+
+  const int mfd = makeMemfd(raw_sz, 0x11, 0x22, 0x33, 0xFF);
+  sendFds(client, {mfd, pipe_fds[1]});
+  ::close(pipe_fds[1]);
+  require(waitAck(client), "did not receive ack for frame 1");
+
+  pollfd epfd{pipe_fds[0], POLLIN | POLLHUP, 0};
+  require(::poll(&epfd, 1, 1000) > 0, "extra SCM_RIGHTS fd was not closed");
+  char tmp = 0;
+  require(::read(pipe_fds[0], &tmp, 1) == 0, "extra SCM_RIGHTS pipe should hit EOF once closed");
+  ::close(pipe_fds[0]);
+
+  const auto f1 = source->capture();
+  require(f1.data != nullptr, "frame 1 null");
+  require(f1.data[0] == 0x33 && f1.data[1] == 0x22 && f1.data[2] == 0x11 && f1.data[3] == 0xFF,
+          "frame 1 RGBA->BGRA swizzle failed");
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  require(!source->drainDamage(), "static screen should not report damage after latching frame 1");
+
+  int nonreg[2] = {-1, -1};
+  require(::pipe(nonreg) == 0, "nonreg pipe failed");
+  sendFds(client, {nonreg[0]});
+  ::close(nonreg[0]);
+  ::close(nonreg[1]);
+  require(waitAck(client), "did not receive ack after non-regular fd");
+
+  const int small_mfd = makeMemfd(raw_sz - 4, 0xFF, 0x00, 0x00, 0xFF);
+  sendFds(client, {small_mfd});
+  ::close(small_mfd);
+  require(waitAck(client), "did not receive ack after undersized memfd");
+  require(!source->drainDamage(), "undersized memfd must be rejected without reporting damage");
+
+  for (uint8_t step = 1; step <= 6; ++step) {
+    fillMemfd(mfd, raw_sz, static_cast<uint8_t>(step * 20), 0x40, 0x80, 0xFF);
+    sendFds(client, {mfd});
+    require(waitAck(client), "did not receive ack for reused memfd present");
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+
+  require(source->drainDamage(), "reused memfd presents at 60Hz must report damage");
+  const auto f2 = source->capture();
+  require(f2.data != nullptr, "reused memfd frame null");
+  require(f2.data[0] == 0x80 && f2.data[1] == 0x40 && f2.data[2] == 120 && f2.data[3] == 0xFF,
+          "reused memfd stream stayed frozen instead of latching updated pixels");
+
+  const int mfd2 = makeMemfd(raw_sz, 0xAA, 0xBB, 0xCC, 0xFF);
+  sendFds(client, {mfd2});
+  require(waitAck(client), "did not receive ack for second memfd");
+  std::this_thread::sleep_for(std::chrono::milliseconds(45));
+  require(source->drainDamage(), "settled second memfd must report damage");
+  const auto f3 = source->capture();
+  require(f3.data[0] == 0xCC && f3.data[1] == 0xBB && f3.data[2] == 0xAA && f3.data[3] == 0xFF,
+          "settled second memfd frame mismatch");
+
+  const auto t0 = std::chrono::steady_clock::now();
+  source.reset();
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  require(elapsed < 500, "connected capture source teardown should wake promptly");
+
+  ::close(mfd);
+  ::close(mfd2);
+  ::close(client);
+  ::close(srv);
+}
+
+}  // namespace
+
+int main() {
+  testConfiguredSize();
+  testHidKeyMapping();
+  testSwizzleRgbaToBgra();
+  testInputFifoSecurityAndProtocol();
+  testCaptureNoProducerAndFps();
+  testCaptureSocketSecurity();
+  testCaptureRoundtripExtraFdsAndReusedMemfd();
+  std::puts("android-test ok");
+  return 0;
+}

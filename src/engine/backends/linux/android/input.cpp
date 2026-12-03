@@ -1,67 +1,32 @@
-#include "core/input.hpp"
+#include "backends/linux/android/android.hpp"
 #include <cerrno>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace relay::android {
 namespace {
-
-std::pair<uint16_t, uint16_t> configuredSize() {
-  uint16_t w = 720, h = 1520;
-  if (const char* env = std::getenv("RELAY_ANDROID_SIZE")) {
-    int pw = 0, ph = 0;
-    if (std::sscanf(env, "%dx%d", &pw, &ph) == 2 && pw >= 320 && ph >= 240) {
-      w = static_cast<uint16_t>(pw & ~1);
-      h = static_cast<uint16_t>(ph & ~1);
-    }
-  }
-  return {w, h};
-}
 
 std::string configuredFifoPath() {
   if (const char* env = std::getenv("RELAY_ANDROID_INPUT_FIFO"); env && *env) return env;
   return "/tmp/ipc/input.fifo";
 }
 
-// Maps USB HID keyboard usage codes to Android AKEYCODE_* values.
-std::optional<NativeKey> hidToAndroidKey(uint16_t usage) {
-  if (usage >= 0x04 && usage <= 0x1D) return static_cast<NativeKey>(29 + (usage - 0x04));  // A-Z
-  if (usage >= 0x1E && usage <= 0x26) return static_cast<NativeKey>(8 + (usage - 0x1E));   // 1-9
-  if (usage == 0x27) return 7;    // 0
-  if (usage == 0x28) return 66;   // Enter
-  if (usage == 0x29) return 4;    // Escape -> BACK
-  if (usage == 0x2A) return 67;   // Backspace -> DEL
-  if (usage == 0x2B) return 61;   // Tab
-  if (usage == 0x2C) return 62;   // Space
-  if (usage == 0x2D) return 69;   // Minus
-  if (usage == 0x2E) return 70;   // Equals
-  if (usage == 0x36) return 55;   // Comma
-  if (usage == 0x37) return 56;   // Period
-  if (usage == 0x38) return 76;   // Slash
-  if (usage == 0x4A) return 3;    // Home -> KEYCODE_HOME
-  if (usage == 0x4C) return 112;  // Forward Delete
-  if (usage == 0x4F) return 22;   // Right
-  if (usage == 0x50) return 21;   // Left
-  if (usage == 0x51) return 20;   // Down
-  if (usage == 0x52) return 19;   // Up
-  if (usage == 0xE1 || usage == 0xE5) return 59;  // Shift
-  return std::nullopt;
-}
-
 class AndroidInputBackend final : public InputBackend {
  public:
   AndroidInputBackend() {
     auto [w, h] = configuredSize();
-    width_ = w;
-    height_ = h;
+    width_ = static_cast<uint16_t>(w);
+    height_ = static_cast<uint16_t>(h);
+    x_ = w / 2;
+    y_ = h / 2;
     fifo_path_ = configuredFifoPath();
   }
 
@@ -86,6 +51,8 @@ class AndroidInputBackend final : public InputBackend {
   }
 
   bool typeText(uint32_t codepoint) override {
+    if (codepoint == '\n') return sendLine("K 66 1\nK 66 0\n");
+    if (codepoint == '\t') return sendLine("K 61 1\nK 61 0\n");
     if (codepoint < 0x20 || codepoint > 0x7E) return false;
     char buf[64];
     std::snprintf(buf, sizeof(buf), "T %u\n", codepoint);
@@ -142,22 +109,11 @@ class AndroidInputBackend final : public InputBackend {
  private:
   bool ensureOpen() {
     if (fifo_fd_ >= 0) return true;
-    const size_t slash = fifo_path_.find_last_of('/');
-    if (slash == std::string::npos || slash + 1 >= fifo_path_.size()) return false;
-    const std::string dir_path = slash == 0 ? "/" : fifo_path_.substr(0, slash);
-    const std::string base_name = fifo_path_.substr(slash + 1);
-    if (base_name == "." || base_name == "..") return false;
-
-    const uid_t euid = ::geteuid();
-    const int dir_fd = ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    std::string base_name;
+    const int dir_fd = openSecureParentDir(fifo_path_, base_name);
     if (dir_fd < 0) return false;
 
-    struct stat dir_st {};
-    if (::fstat(dir_fd, &dir_st) != 0 || dir_st.st_uid != euid || (dir_st.st_mode & S_IWOTH) != 0) {
-      ::close(dir_fd);
-      return false;
-    }
-
+    const uid_t euid = ::geteuid();
     if (::mkfifoat(dir_fd, base_name.c_str(), 0600) != 0 && errno != EEXIST) {
       ::close(dir_fd);
       return false;
@@ -201,6 +157,65 @@ class AndroidInputBackend final : public InputBackend {
 };
 
 }  // namespace
+
+std::optional<NativeKey> hidToAndroidKey(uint16_t usage) {
+  if (usage >= 0x04 && usage <= 0x1D) return static_cast<NativeKey>(29 + (usage - 0x04));
+  if (usage >= 0x1E && usage <= 0x26) return static_cast<NativeKey>(8 + (usage - 0x1E));
+  if (usage >= 0x3A && usage <= 0x45) return static_cast<NativeKey>(131 + (usage - 0x3A));
+  if (usage >= 0x59 && usage <= 0x61) return static_cast<NativeKey>(145 + (usage - 0x59));
+  switch (usage) {
+    case 0x27: return 7;
+    case 0x28: return 66;
+    case 0x29: return 111;
+    case 0x2A: return 67;
+    case 0x2B: return 61;
+    case 0x2C: return 62;
+    case 0x2D: return 69;
+    case 0x2E: return 70;
+    case 0x2F: return 71;
+    case 0x30: return 72;
+    case 0x31:
+    case 0x32: return 73;
+    case 0x33: return 74;
+    case 0x34: return 75;
+    case 0x35: return 68;
+    case 0x36: return 55;
+    case 0x37: return 56;
+    case 0x38: return 76;
+    case 0x39: return 115;
+    case 0x46: return 120;
+    case 0x47: return 116;
+    case 0x48: return 121;
+    case 0x49: return 124;
+    case 0x4A: return 3;
+    case 0x4B: return 92;
+    case 0x4C: return 112;
+    case 0x4D: return 123;
+    case 0x4E: return 93;
+    case 0x4F: return 22;
+    case 0x50: return 21;
+    case 0x51: return 20;
+    case 0x52: return 19;
+    case 0x53: return 143;
+    case 0x54: return 154;
+    case 0x55: return 155;
+    case 0x56: return 156;
+    case 0x57: return 157;
+    case 0x58: return 160;
+    case 0x62: return 144;
+    case 0x63: return 158;
+    case 0x65: return 82;
+    case 0xE0: return 113;
+    case 0xE1: return 59;
+    case 0xE2: return 57;
+    case 0xE3: return 117;
+    case 0xE4: return 114;
+    case 0xE5: return 60;
+    case 0xE6: return 58;
+    case 0xE7: return 118;
+    default: return std::nullopt;
+  }
+}
 
 std::unique_ptr<InputBackend> makeInputBackend() {
   return std::make_unique<AndroidInputBackend>();
