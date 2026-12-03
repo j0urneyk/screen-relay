@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { createClient } from '../../sdk/index.js';
 import { BACKENDS, backendValue } from '../config.js';
+import { screenResolution } from '../format.js';
 import { Failure, nextFor, sessionCommand } from '../output.js';
 import { engineDirectory, HostArgs, isLinux, LAUNCHER_DIR, run, spawnCleared, which } from './common.js';
 import { cleanupWaylandRuntime, identity, SessionData, sweep, tail, writeSession } from './state.js';
@@ -392,10 +393,7 @@ export class Session {
             if (image.length < 24) return false;
             let resolution = `${image.readUInt32BE(16)}x${image.readUInt32BE(20)}`;
             try {
-              const caps = await client.capabilities();
-              if (Number.isInteger(caps.width) && caps.width > 0 && Number.isInteger(caps.height) && caps.height > 0) {
-                resolution = `${caps.width}x${caps.height}`;
-              }
+              resolution = screenResolution(await client.capabilities()) ?? resolution;
             } catch {}
             this.save({ resolution });
           }

@@ -1,5 +1,6 @@
+import type { Capabilities, Status } from '../sdk/index.js';
 import { outputMode, type OutputOptions } from './mode.js';
-import { nextCommand, nextStep, hintStep, receipt, row, sessionCommand, tokens } from './format.js';
+import { field, isCount, nextCommand, nextStep, hintStep, receipt, row, screenResolution, sessionCommand, tokens } from './format.js';
 import { theme } from './theme.js';
 import { ERROR_REASONS, RelayError, type ErrorOptions, type ErrorReason, type NextCommand } from '../protocol/errors.js';
 
@@ -35,7 +36,7 @@ export function writeText(text: string): void {
 }
 
 export function printWarning(text: string, args: OutputOptions = {}): void {
-  if (!args.json) process.stderr.write(`${theme(args).warning} ${text}\n`);
+  if (!args.json) process.stderr.write(`${theme(args).warning} ${field(text)}\n`);
 }
 
 export function printNext(args: OutputOptions, benefit: string, command: string): void {
@@ -72,6 +73,15 @@ export function formatStatus(name: string, session: Record<string, any>, args: O
   if (session.error) lines.push(row('Error', session.error.message, args));
   if (session.health) lines.push(row('Health', session.health.message, args));
   return lines.join('\n');
+}
+
+export function formatRemoteStatus(url: string, capabilities: Capabilities | null, metrics: Status | null, args: OutputOptions = {}): string {
+  const backend = typeof capabilities?.backend === 'string' ? field(capabilities.backend) : '';
+  const frames = metrics?.frames_encoded;
+  return [
+    row('URL', url, args), row('State', 'ready', args), row('Backend', backend.trim() ? backend : '?', args),
+    row('Resolution', screenResolution(capabilities) ?? '?', args), row('Frames encoded', isCount(frames) ? frames : '?', args),
+  ].join('\n');
 }
 
 export function formatStopped(name: string, stopped: boolean, args: OutputOptions = {}): string {
@@ -125,12 +135,12 @@ export function printFailure(failure: RelayError, jsonMode: boolean, args: Outpu
     })}\n`);
     return;
   }
-  const lines = [`${theme(args).error} ${failure.message.replace(/[\r\n]+/g, ' ')}`];
+  const lines = [`${theme(args).error} ${field(failure.message)}`];
   for (const key of ['component', 'logs', 'applied']) {
     if (data[key] !== undefined) lines.push(row(key[0].toUpperCase() + key.slice(1), data[key], args));
   }
   const recovery = next?.[0];
   if (recovery) lines.push(nextStep(failure.label ?? recoveryLabel(recovery.command), recovery.command, args));
-  else if (failure.hint) lines.push(hintStep(failure.label ?? 'Next step', failure.hint.replace(/[\r\n]+/g, ' ')));
+  else if (failure.hint) lines.push(hintStep(failure.label ?? 'Next step', failure.hint));
   process.stderr.write(`${lines.slice(0, 8).join('\n')}\n`);
 }
