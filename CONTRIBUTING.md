@@ -119,7 +119,7 @@ Color: little-endian BGRA and big-endian ARGB convert to NV12 with limited-range
 ## Audio
 
 ```text
-AudioSource (macOS: a second ScreenCaptureKit stream; Windows: WASAPI loopback)
+AudioSource (macOS 14.2+: Core Audio process tap; macOS 13+: a second ScreenCaptureKit stream; Windows: WASAPI loopback)
   -> AudioHub: AudioFramer (48 kHz stereo, 10 ms frames) -> Opus (CELT, restricted low delay)
   -> per-viewer queue, written ahead of video on /stream?...&audio=1 (type 8)
   -> AudioRecorder for GET /audio.wav
@@ -130,7 +130,8 @@ AudioSource (macOS: a second ScreenCaptureKit stream; Windows: WASAPI loopback)
 - `AudioFramer` resamples with a Blackman-windowed sinc and cuts 10 ms frames. Frame times come from the sample count and slew 1% per chunk toward the backend's timestamps, so timestamp jitter never reaches the viewer and a device clock that runs fast or slow doesn't drift away from video. A jump over 20 ms restarts timing.
 - `AudioHub` (`src/engine/server/audio.cpp`) starts the backend from its own thread while a viewer listens or a recording is pending, and stops it two seconds after the last one ends, so a slow start never blocks the service thread. It encodes once for every viewer. The bitrate is `audioBitrate` of the slowest listening viewer's video target.
 - The service thread writes a viewer's audio before its video and keeps at most 30 packets per viewer. Audio has no ACKs and doesn't count toward video flow control.
-- The macOS audio stream runs at 60 frames per second of a 2 by 2 image. At one frame per second, ScreenCaptureKit delivered 0.23% fewer samples than its timestamps claimed and the pitch wavered; at 60 the sample count matched exactly. ScreenCaptureKit hands audio over about 55 ms after the Mac plays it, in 20 ms buffers on a 21.3 ms cycle.
+- On macOS 14.2 and later, the backend creates a private global process tap that excludes the engine, wraps it in a private aggregate device on the default output, and reads it from an IO proc with a 256-frame buffer. It falls back to ScreenCaptureKit when the tap fails; `RELAY_AUDIO_CAPTURE=tap` or `sck` forces one for comparisons. Measured on the same Mac: the tap delivers each buffer 26 ms after it plays with under 0.1 ms of variation, against 45 to 58 ms for ScreenCaptureKit, and end to end it lowered audio latency from 142 to 89 ms and video latency under lip sync from 112 to 62 ms.
+- The ScreenCaptureKit audio stream runs at 60 frames per second of a 2 by 2 image. At one frame per second, ScreenCaptureKit delivered 0.23% fewer samples than its timestamps claimed and the pitch wavered; at 60 the sample count matched exactly. ScreenCaptureKit hands audio over about 55 ms after the Mac plays it, in 20 ms buffers on a 21.3 ms cycle.
 - The viewer measures each packet's lateness when its samples reach the worklet. `AudioClock` sets the delay from the largest per-second lateness outside the worst second and its neighbors, plus the output latency from `getOutputTimestamp`, so recurring lateness is covered and a single stall is not. `PlayoutBuffer` corrects errors at up to 0.5% speed, at once during silence, and by skipping or waiting past 60 ms. While sound is audible, video frames wait for it by up to 150 ms.
 - Tests: `make test-audio` covers the resampler, drift, recorder, Opus round trip, and the hub with a fake backend. `tests/unit/viewer-audio.test.mjs` simulates jitter, stalls, drift, and output latency against the shipped worklet code. `node tests/e2e/audio-latency.mjs` measures audio latency, video latency, and lip sync through a real engine on a Mac or Windows PC; it shows a flashing window and plays clicks on that desktop.
 

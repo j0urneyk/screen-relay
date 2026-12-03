@@ -18,7 +18,7 @@ BACKEND_LIBS_windows = -ld3d11 -ldxgi -lbcrypt -lole32
 BACKEND_FLAGS_windows = -DNOMINMAX -D_WIN32_WINNT=0x0A00
 BACKEND_DIR_macos = macos
 BACKEND_FLAGS_macos = -mmacosx-version-min=12.3 -Werror=unguarded-availability-new
-BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Foundation
+BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Foundation
 ifneq ($(filter-out $(AVAILABLE_BACKENDS),$(BACKENDS)),)
 $(error Unknown BACKENDS '$(filter-out $(AVAILABLE_BACKENDS),$(BACKENDS))'; available: $(AVAILABLE_BACKENDS))
 endif

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 #ifdef RELAY_TEST_OPUS
 #include <opus.h>

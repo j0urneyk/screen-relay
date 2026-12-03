@@ -2,8 +2,14 @@
 #include "backends/macos/display.hpp"
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
+#import <CoreAudio/CoreAudio.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <CoreAudio/CATapDescription.h>
+#include <mach/mach_time.h>
+#include <unistd.h>
 #include <chrono>
 #include <cstring>
+#include <cstdlib>
 #include <cmath>
 #include <condition_variable>
 #include <iostream>
@@ -145,8 +151,171 @@ class API_AVAILABLE(macos(13.0)) MacAudio final : public AudioSource {
 };
 }
 
+namespace {
+std::string status(const char* action, OSStatus code) { return std::string(action) + " failed (OSStatus " + std::to_string(int(code)) + ")"; }
+template <class T>
+OSStatus property(AudioObjectID object, AudioObjectPropertySelector selector, T& value) {
+  const AudioObjectPropertyAddress address{selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  UInt32 size = sizeof(T);
+  return AudioObjectGetPropertyData(object, &address, 0, nullptr, &size, &value);
+}
+/** Turns a host-clock time into the steady clock, by its age. */
+uint64_t steadyFromHost(UInt64 host) {
+  static const mach_timebase_info_data_t base = [] { mach_timebase_info_data_t info{}; mach_timebase_info(&info); return info; }();
+  const uint64_t now = mach_absolute_time(), steady = nowUs();
+  if (!host || host > now) return steady;
+  const uint64_t age = (now - host) * base.numer / base.denom / 1000;
+  return age < steady ? steady - age : 0;
+}
+
+/**
+ * Captures system audio with a Core Audio process tap on macOS 14.2 and later. The tap mixes every process except
+ * the engine into a private aggregate device, whose IO callback receives each buffer as the output device plays it,
+ * about 10 ms at a time, without ScreenCaptureKit's delivery delay.
+ */
+class API_AVAILABLE(macos(14.2)) TapAudio final : public AudioSource {
+ public:
+  ~TapAudio() override { stop(); }
+  void start(AudioSink sink) override {
+    @autoreleasepool {
+      state = std::make_shared<AudioState>();
+      state->sink = std::move(sink);
+      try { create(); } catch (...) { stop(); throw; }
+    }
+  }
+  void stop() override {
+    if (device && proc) { AudioDeviceStop(device, proc); AudioDeviceDestroyIOProcID(device, proc); }
+    proc = nullptr;
+    if (device) AudioHardwareDestroyAggregateDevice(device);
+    if (tap) AudioHardwareDestroyProcessTap(tap);
+    device = tap = kAudioObjectUnknown;
+    if (state) { std::lock_guard<std::mutex> lock(state->mutex); state->sink = nullptr; }
+  }
+  std::string failure() const override {
+    if (!state) return {};
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->failure;
+  }
+
+ private:
+  void create() {
+    const AudioObjectPropertyAddress translate{kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    pid_t pid = getpid();
+    AudioObjectID self = kAudioObjectUnknown;
+    UInt32 size = sizeof(self);
+    NSArray<NSNumber*>* excluded = @[];
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &translate, sizeof(pid), &pid, &size, &self) == noErr && self != kAudioObjectUnknown)
+      excluded = @[@(self)];
+    CATapDescription* description = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:excluded];
+    description.name = @"screen-relay";
+    description.UUID = [NSUUID UUID];
+    description.privateTap = YES;
+    description.muteBehavior = CATapUnmuted;
+    OSStatus code = AudioHardwareCreateProcessTap(description, &tap);
+    if (code != noErr) throw std::runtime_error(status("Creating the system audio tap", code));
+    AudioObjectID output = kAudioObjectUnknown;
+    if ((code = property(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultSystemOutputDevice, output)) != noErr || output == kAudioObjectUnknown)
+      throw std::runtime_error(status("Finding the default audio output", code));
+    CFStringRef uid = nullptr;
+    if ((code = property(output, kAudioDevicePropertyDeviceUID, uid)) != noErr || !uid)
+      throw std::runtime_error(status("Reading the audio output's ID", code));
+    NSString* outputUID = CFBridgingRelease(uid);
+    NSDictionary* aggregate = @{
+      @kAudioAggregateDeviceNameKey: @"screen-relay audio",
+      @kAudioAggregateDeviceUIDKey: [NSUUID UUID].UUIDString,
+      @kAudioAggregateDeviceMainSubDeviceKey: outputUID,
+      @kAudioAggregateDeviceIsPrivateKey: @YES,
+      @kAudioAggregateDeviceIsStackedKey: @NO,
+      @kAudioAggregateDeviceTapAutoStartKey: @YES,
+      @kAudioAggregateDeviceSubDeviceListKey: @[@{@kAudioSubDeviceUIDKey: outputUID}],
+      @kAudioAggregateDeviceTapListKey: @[@{@kAudioSubTapDriftCompensationKey: @YES, @kAudioSubTapUIDKey: description.UUID.UUIDString}],
+    };
+    if ((code = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)aggregate, &device)) != noErr)
+      throw std::runtime_error(status("Creating the audio capture device", code));
+    AudioStreamBasicDescription format{};
+    if ((code = property(tap, kAudioTapPropertyFormat, format)) != noErr)
+      throw std::runtime_error(status("Reading the system audio format", code));
+    if (!(format.mFormatFlags & kAudioFormatFlagIsFloat) || format.mBitsPerChannel != 32 || !format.mChannelsPerFrame)
+      throw std::runtime_error("The system audio tap uses a sample format the engine can't read");
+    const unsigned channels = format.mChannelsPerFrame, rate = unsigned(std::lround(format.mSampleRate));
+    const bool planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved;
+    UInt32 frames = 256;
+    const AudioObjectPropertyAddress bufferSize{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectSetPropertyData(device, &bufferSize, 0, nullptr, sizeof(frames), &frames);
+    auto shared = state;
+    queue = dispatch_queue_create("relay.macos.audio-tap", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    code = AudioDeviceCreateIOProcIDWithBlock(&proc, device, queue,
+      ^(const AudioTimeStamp*, const AudioBufferList* input, const AudioTimeStamp* time, AudioBufferList*, const AudioTimeStamp*) {
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        if (!shared->sink || !input || !input->mNumberBuffers) return;
+        size_t count = 0;
+        if (planar) {
+          if (input->mNumberBuffers < channels) return;
+          count = input->mBuffers[0].mDataByteSize / sizeof(float);
+          shared->interleaved.resize(count * channels);
+          for (unsigned c = 0; c < channels; ++c) {
+            const float* plane = static_cast<const float*>(input->mBuffers[c].mData);
+            if (!plane || input->mBuffers[c].mDataByteSize < count * sizeof(float)) return;
+            for (size_t i = 0; i < count; ++i) shared->interleaved[i * channels + c] = plane[i];
+          }
+        } else {
+          const auto& buffer = input->mBuffers[0];
+          if (!buffer.mData) return;
+          count = buffer.mDataByteSize / sizeof(float) / channels;
+          shared->interleaved.assign(static_cast<const float*>(buffer.mData), static_cast<const float*>(buffer.mData) + count * channels);
+        }
+        if (!count) return;
+        const UInt64 host = time && (time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : 0;
+        shared->sink(shared->interleaved.data(), count, channels, rate, steadyFromHost(host));
+      });
+    if (code != noErr) throw std::runtime_error(status("Creating the audio capture callback", code));
+    if ((code = AudioDeviceStart(device, proc)) != noErr) throw std::runtime_error(status("Starting the audio capture device", code));
+  }
+  std::shared_ptr<AudioState> state;
+  AudioObjectID tap = kAudioObjectUnknown, device = kAudioObjectUnknown;
+  AudioDeviceIOProcID proc = nullptr;
+  dispatch_queue_t queue = nil;
+};
+
+/** Uses the process tap where it works and falls back to ScreenCaptureKit. RELAY_AUDIO_CAPTURE=sck or tap forces one. */
+class AutoAudio final : public AudioSource {
+ public:
+  void start(AudioSink sink) override {
+    const char* forced = std::getenv("RELAY_AUDIO_CAPTURE");
+    const std::string choice = forced ? forced : "";
+    if (choice != "sck") {
+      if (@available(macOS 14.2, *)) {
+        try {
+          auto tap = std::make_unique<TapAudio>();
+          tap->start(sink);
+          active = std::move(tap);
+          return;
+        } catch (const std::exception& error) {
+          if (choice == "tap") throw;
+          std::cerr << error.what() << "; using ScreenCaptureKit for audio\n";
+        }
+      } else if (choice == "tap") {
+        throw std::runtime_error("The system audio tap needs macOS 14.2 or later");
+      }
+    }
+    if (@available(macOS 13.0, *)) {
+      auto sck = std::make_unique<MacAudio>();
+      sck->start(std::move(sink));
+      active = std::move(sck);
+      return;
+    }
+    throw std::runtime_error("Desktop audio needs macOS 13 or later");
+  }
+  void stop() override { if (active) active->stop(); active.reset(); }
+  std::string failure() const override { return active ? active->failure() : std::string(); }
+  ~AutoAudio() override { stop(); }
+ private:
+  std::unique_ptr<AudioSource> active;
+};
+}  // namespace
+
 std::unique_ptr<AudioSource> makeAudioSource() {
-  if (@available(macOS 13.0, *)) return std::make_unique<MacAudio>();
+  if (@available(macOS 13.0, *)) return std::make_unique<AutoAudio>();
   return nullptr;
 }
 }
