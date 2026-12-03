@@ -17,7 +17,6 @@ const AUDIBLE = 0.003;
 /** How long after the last audible sound the picture keeps waiting for it. */
 const AUDIBLE_HOLD_MS = 1500;
 
-// The bundler may emit the class as a named class expression, so bind it explicitly.
 const WORKLET = `const PlayoutBuffer = (${PlayoutBuffer.toString()});
 class RelayAudio extends AudioWorkletProcessor {
   constructor() {
@@ -37,7 +36,6 @@ class RelayAudio extends AudioWorkletProcessor {
     const right = out[1] || new Float32Array(out[0].length);
     b.render(out[0], right, now);
     if (this.onset) {
-      // Test probe: report the context time at which sound starts after at least 100 ms of quiet.
       let peak = 0, first = -1;
       for (let i = 0; i < out[0].length; i++) {
         const v = Math.abs(out[0][i]);
@@ -176,7 +174,6 @@ export class AudioPlayer {
           if (data.numberOfChannels > 1) data.copyTo(right, { planeIndex: 1, format: 'f32-planar' });
           else right.set(left);
           this.stats.decoded++;
-          // Timed when the samples reach the worklet, so decoding and main-thread delays count as jitter too.
           this.clock.observe(data.timestamp / 1000, performance.now());
           let peak = 0;
           for (let i = 0; i < frames; i += 4) peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
@@ -210,12 +207,9 @@ export class AudioPlayer {
     if (!context || !node || context.state !== 'running' || !this.stats.packets) return;
     const now = performance.now();
     const video = this.videoTiming();
-    // Video is moving when a frame arrived in the last second; then sound waits for the picture.
     const videoLagMs = video && now - video.lastArrival < 1000 ? video.base + video.lagMs - this.clock.base : null;
     const stamp = context.getOutputTimestamp();
     if (!stamp.contextTime || !stamp.performanceTime) return;
-    // A sample at context time t is heard at performanceTime + (t - contextTime); it renders at context time t
-    // when currentTime reaches t, which is outputMs before it is heard.
     const heardOffset = stamp.performanceTime - stamp.contextTime * 1000;
     const outputMs = Math.max(0, context.currentTime * 1000 + heardOffset - now);
     const delay = this.clock.update(now, videoLagMs, outputMs);

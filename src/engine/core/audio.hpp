@@ -77,7 +77,7 @@ class AudioFramer {
   unsigned rate_ = 0;
   double step_ = 1, anchor_us_ = 0;
   uint64_t consumed_ = 0, emitted_ = 0, restarts_ = 0;
-  std::vector<float> history_;  // stereo input samples, starting at input index base_
+  std::vector<float> history_;
   uint64_t base_ = 0;
   std::vector<float> frame_;
   std::vector<float> kernel_;
@@ -104,4 +104,4 @@ class AudioRecorder {
   std::vector<bool> written_;
   size_t covered_ = 0;
 };
-}  // namespace relay
+}

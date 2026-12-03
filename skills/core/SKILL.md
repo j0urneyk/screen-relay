@@ -44,7 +44,7 @@ screen-relay up -d
 ## Where commands run
 
 - VM commands (`install`, `up`, `down`, `logs`, `run`, `doctor`) run on the Linux, macOS or Windows machine that shows the desktop. `up`, `down` and `run` fail with `unsupported_platform` elsewhere.
-- Client commands (`status`, `screenshot`, `click`, `move`, `scroll`, `key`, `type`, `input`) reach the engine through the local session, or from another machine with `--url` and a token file (`--token-file` or `SCREEN_RELAY_TOKEN_FILE`). See [Client target](references/cli.md#client-target).
+- Client commands (`status`, `screenshot`, `listen`, `click`, `move`, `scroll`, `key`, `type`, `input`) reach the engine through the local session, or from another machine with `--url` and a token file (`--token-file` or `SCREEN_RELAY_TOKEN_FILE`). See [Client target](references/cli.md#client-target).
 - `skills` and `help` work anywhere and never contact an engine.
 - A script can use the Node SDK instead of the CLI. See [Node SDK](references/sdk.md).
 
@@ -84,6 +84,17 @@ screen-relay screenshot /tmp/relay-after.png
 ```
 
 Scroll with `screen-relay scroll 0.5 0.5 --dy 5`, then take a screenshot. For `--dx` and `--dy`, see [CLI](references/cli.md#client-commands).
+
+## Check for sound
+
+A screenshot can't show whether an app played sound. On macOS 13 or later and Windows, record the desktop audio instead:
+
+```sh
+screen-relay key space
+screen-relay listen --duration 2000 --json
+```
+
+`audio.silent` is `true` when nothing reached -60 dBFS. `audio.activeMs` is how long the level stayed above -50 dBFS. The recording starts once capture runs, so start the sound first or record long enough to cover it.
 
 ## Coordinates
 

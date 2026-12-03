@@ -56,7 +56,7 @@ These rules give full control to SYSTEM, Administrators, and the current account
 
 After installation, run `screen-relay install` again from a terminal in the signed-in user's desktop session.
 
-Setup then installs `make`, `diffutils`, `mingw-w64-ucrt-x86_64-gcc`, `mingw-w64-ucrt-x86_64-pkgconf`, `mingw-w64-ucrt-x86_64-libwebsockets`, and `mingw-w64-ucrt-x86_64-x264` with pacman, and builds the engine.
+Setup then installs `make`, `diffutils`, `mingw-w64-ucrt-x86_64-gcc`, `mingw-w64-ucrt-x86_64-pkgconf`, `mingw-w64-ucrt-x86_64-libwebsockets`, `mingw-w64-ucrt-x86_64-x264`, and `mingw-w64-ucrt-x86_64-opus` with pacman, and builds the engine.
 
 At a terminal, setup asks before it installs anything. Anywhere else, pass `--yes`. Setup is safe to repeat. On Windows, `--backend` accepts only `windows`.
 
@@ -101,6 +101,16 @@ Quote the name so the shell keeps its backslashes. An unknown name lists the att
 
 - Text is typed with the keyboard layout of the foreground window. Characters that layout cannot type are sent as Unicode input.
 - If the display's size or position changes, the stream stops with `The display changed from WxH to WxH or moved; restart relay to stream it`. Run `screen-relay up` again.
+
+## Desktop audio
+
+The viewer plays what the PC's default output device plays, and `screen-relay listen` records it. The engine captures audio only while a viewer listens or a recording runs.
+
+- The viewer's speaker button turns sound on and off. Browsers start sound only after you click or press a key on the page.
+- Windows delivers nothing while nothing plays, so a recording keeps those stretches silent.
+- If you switch the default output device, capture restarts on the new one within a few seconds.
+- A PC with no enabled output device has no desktop audio; `capabilities.audio` stays `true`, and `screen-relay listen` fails with `audio_unavailable`.
+- While sound is playing and the picture is moving, the picture waits for the sound, by up to 150 ms, so speech stays in sync with lips.
 
 ## Check the machine
 

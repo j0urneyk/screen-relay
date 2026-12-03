@@ -49,6 +49,7 @@ Run these on the VM, or on another machine with `--url` and a token file. Each o
 ```sh
 screen-relay status [--name NAME] [--url URL] [--token-file FILE] [--timeout SECONDS] [--show-token]
 screen-relay screenshot [file] [--url URL] [--token-file FILE] [--timeout SECONDS]
+screen-relay listen [file] [--duration MS]
 screen-relay click <x> <y> [--button left|middle|right]
 screen-relay move <x> <y>
 screen-relay scroll <x> <y> [--dx NUMBER] [--dy NUMBER]
@@ -68,6 +69,7 @@ screen-relay clipboard set --stdin
   - `waylandDisplay`: the Wayland socket, such as `wayland-1`. Wayland only.
   - `runtimeDir`: the runtime directory of the sway session. Wayland only, when screen-relay starts sway. `down` deletes it.
 - `screenshot` writes `screen.png` by default. `-` writes PNG bytes to stdout (not with `--json`).
+- `listen` records what the desktop plays for `--duration` milliseconds (100 to 30000, default 3000) and writes `audio.wav` by default. `--json` reports `audio.peakDbfs`, `rmsDbfs` (`null` for digital silence), `activeMs` (time above -50 dBFS) and `silent` (no sample reached -60 dBFS). macOS 13 or later and Windows only; elsewhere it fails with `audio_unavailable`.
 - `click` defaults to the left button. `move` only moves the pointer.
 - `scroll` needs a nonzero `--dx` or `--dy`. `--dy` is vertical wheel notches, positive down. `--dx` is horizontal, positive right. Scrolling moves the pointer to the given point first.
 - `key` presses each physical combo in order, for example `ctrl+l`, `Enter`, `alt+Tab` and `cmd+shift+t`.

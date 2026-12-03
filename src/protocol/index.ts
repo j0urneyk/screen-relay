@@ -193,6 +193,62 @@ export function parseMessage(bytes: Uint8Array | ArrayBuffer): Message {
   throw invalid('message type');
 }
 
+/** Recording limits for `GET /audio.wav?ms=N`. */
+export const MIN_RECORD_MS = 100;
+export const MAX_RECORD_MS = 30000;
+
+/** Levels of a recording. Levels are in dBFS, null for digital silence. */
+export interface AudioLevels {
+  durationMs: number;
+  sampleRate: number;
+  channels: number;
+  peakDbfs: number | null;
+  rmsDbfs: number | null;
+  /** Time, in 10 ms windows, whose level was above -50 dBFS: how long something was audible. */
+  activeMs: number;
+  /** True when no sample reached -60 dBFS. */
+  silent: boolean;
+}
+
+/** Reads a 16-bit PCM RIFF WAVE file, such as `/audio.wav` returns, and measures its levels. */
+export function wavLevels(bytes: Uint8Array): AudioLevels {
+  const invalid = () => new RelayError('protocol_error', 'Invalid WAVE data');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (bytes.byteLength < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw invalid();
+  let channels = 0, sampleRate = 0, bits = 0, data: DataView | null = null;
+  for (let at = 12; at + 8 <= bytes.byteLength;) {
+    const id = tag(at), size = view.getUint32(at + 4, true);
+    if (at + 8 + size > bytes.byteLength) throw invalid();
+    if (id === 'fmt ' && size >= 16) {
+      if (view.getUint16(at + 8, true) !== 1) throw invalid();
+      channels = view.getUint16(at + 10, true); sampleRate = view.getUint32(at + 12, true); bits = view.getUint16(at + 22, true);
+    } else if (id === 'data') data = new DataView(bytes.buffer, bytes.byteOffset + at + 8, size);
+    at += 8 + size + (size & 1);
+  }
+  if (!data || !channels || !sampleRate || bits !== 16) throw invalid();
+  const frames = Math.floor(data.byteLength / 2 / channels), window = Math.max(1, Math.round(sampleRate / 100));
+  let peak = 0, sum = 0, active = 0, windowSum = 0;
+  for (let i = 0; i < frames; i++) {
+    let frame = 0;
+    for (let c = 0; c < channels; c++) {
+      const v = data.getInt16((i * channels + c) * 2, true) / 32768;
+      peak = Math.max(peak, Math.abs(v)); frame += v * v;
+    }
+    sum += frame / channels; windowSum += frame / channels;
+    if ((i + 1) % window === 0 || i === frames - 1) {
+      if (Math.sqrt(windowSum / ((i % window) + 1)) > 10 ** (-50 / 20)) active++;
+      windowSum = 0;
+    }
+  }
+  const db = (v: number) => (v > 0 ? Math.round(20 * Math.log10(v) * 10) / 10 : null);
+  return {
+    durationMs: Math.round(frames * 1000 / sampleRate), sampleRate, channels,
+    peakDbfs: db(peak), rmsDbfs: frames ? db(Math.sqrt(sum / frames)) : null,
+    activeMs: active * 10, silent: peak < 10 ** (-60 / 20),
+  };
+}
+
 /** Returns the `avc1.PPCCLL` codec string from the SPS in an H.264 Annex B keyframe. */
 export function h264Codec(bytes: Uint8Array): string {
   for (let i = 0; i + 7 < bytes.length; i++) {

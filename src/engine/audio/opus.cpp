@@ -25,7 +25,7 @@ class OpusAudioEncoder final : public AudioEncoder {
   OpusEncoder* encoder_;
   unsigned bitrate_ = 0;
 };
-}  // namespace
+}
 
 std::unique_ptr<AudioEncoder> makeAudioEncoder(std::string& error) {
   int status = OPUS_OK;
@@ -42,4 +42,4 @@ std::unique_ptr<AudioEncoder> makeAudioEncoder(std::string& error) {
   result->setBitrate(audioBitrate(8000000));
   return result;
 }
-}  // namespace relay
+}

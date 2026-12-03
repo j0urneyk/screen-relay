@@ -91,9 +91,6 @@ class API_AVAILABLE(macos(13.0)) MacAudio final : public AudioSource {
       config.excludesCurrentProcessAudio = YES;
       config.sampleRate = audio_rate;
       config.channelCount = audio_channels;
-      // The stream must carry video too; keep it to a tiny image. A long frame interval saves little and costs
-      // audio: at one frame a second ScreenCaptureKit delivered 0.23% fewer samples than its timestamps claimed,
-      // a wavering pitch, while at 60 the sample count matched exactly.
       config.width = 2; config.height = 2;
       config.minimumFrameInterval = CMTimeMake(1, 60);
       config.queueDepth = 3;
@@ -105,7 +102,6 @@ class API_AVAILABLE(macos(13.0)) MacAudio final : public AudioSource {
       NSError* error = nil;
       if (![stream addStreamOutput:output type:SCStreamOutputTypeAudio sampleHandlerQueue:queue error:&error])
         throw std::runtime_error(describe(error, "Adding the audio capture output"));
-      // Without a screen output, ScreenCaptureKit logs every dropped video frame.
       if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&error])
         throw std::runtime_error(describe(error, "Adding the audio stream's screen output"));
       auto started = std::make_shared<Completion>();
@@ -147,14 +143,14 @@ class API_AVAILABLE(macos(13.0)) MacAudio final : public AudioSource {
   dispatch_queue_t queue = nil;
   bool running = false;
 };
-}  // namespace
+}
 
 std::unique_ptr<AudioSource> makeAudioSource() {
   if (@available(macOS 13.0, *)) return std::make_unique<MacAudio>();
   return nullptr;
 }
-}  // namespace macos
-}  // namespace relay
+}
+}
 
 @implementation RelayAudioOutput
 - (void)stream:(SCStream*)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
@@ -194,7 +190,6 @@ std::unique_ptr<AudioSource> makeAudioSource() {
   }
   if (block) CFRelease(block);
   if (!valid) return;
-  // Presentation times are on the host clock; convert the sample's age to the engine's steady clock.
   const uint64_t now = relay::macos::nowUs();
   const CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
   double age = CMTIME_IS_VALID(pts) ? CMTimeGetSeconds(CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), pts)) : NAN;

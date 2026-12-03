@@ -105,7 +105,6 @@ export class AudioClock {
  * faster or slower, which is below what listeners notice as a pitch change; errors over JUMP_MS skip ahead or wait.
  */
 export class PlayoutBuffer {
-  // Static getters and constructor assignments only: class fields would compile to helpers outside the class.
   static get RATE() { return 48000; }
   static get CAPACITY() { return 48000 * 2; }
   static get MAX_ADJUST() { return 0.005; }
@@ -185,18 +184,15 @@ export class PlayoutBuffer {
     }
     let error = nowMs - (this.captureAt(this.read) + this.offsetMs);
     if (error > B.JUMP_MS || (!this.playing && error > 0)) {
-      // Late: skip ahead to the sample due now, keeping enough to fill this quantum.
       const skip = Math.min(Math.floor(error * B.RATE / 1000), Math.floor(this.available() - n * (1 + B.MAX_ADJUST) - B.GUARD));
       if (skip > 0) { this.read += skip; if (this.playing) this.jumps++; }
       error = nowMs - (this.captureAt(this.read) + this.offsetMs);
     }
     if (error < -B.JUMP_MS || (!this.playing && error < -1000 / B.RATE * n)) {
-      // Early: wait in silence; the head becomes due in a later quantum.
       if (this.playing) { this.jumps++; this.playing = false; }
       this.errorMs = error;
       return;
     }
-    // In silence, close the whole error at once instead of bending the pitch for seconds.
     if (this.playing && Math.abs(error) > 2 && this.quiet(this.read, n * 4)) {
       if (error > 0) {
         const skip = Math.min(Math.floor(error * B.RATE / 1000), Math.floor(this.available() - n * (1 + B.MAX_ADJUST) - B.GUARD));

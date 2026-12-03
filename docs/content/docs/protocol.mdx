@@ -56,19 +56,30 @@ A write returns `{"length":N}`, the number of bytes set, and an empty body clear
 
 `capabilities.clipboard` is `true` when the desktop has a clipboard the engine can use. On Wayland, the compositor must support the wlr-data-control protocol, which sway and labwc do.
 
+## Record the desktop's audio
+
+On macOS 13 or later and on Windows, the engine captures what the desktop plays. `GET /audio.wav?ms=N` records `N` milliseconds, from 100 to 30000 (default 3000), and returns a 48 kHz stereo 16-bit WAVE file:
+
+```sh
+curl -fsS 'http://127.0.0.1:8080/audio.wav?ms=2000' -o audio.wav
+```
+
+The recording starts once capture runs, which can take a moment on the first request, so the response arrives a little later than `N` milliseconds. Stretches where the desktop played nothing are silent. One recording runs at a time; a second request returns 503 `busy`. An engine that can't capture audio returns 503 `audio_unavailable`. Check `capabilities.audio` first. The [CLI](/docs/cli#listen) and [Node SDK](/docs/sdk) also report the recording's levels.
+
 ## Endpoints
 
 | Method | Path | What it does |
 | --- | --- | --- |
 | `GET` | <span id="get-capabilities" />`/capabilities` | Returns the desktop size, backend, features, and input limits as JSON. |
 | `GET` | `/screenshot.png` | Returns a PNG without the cursor, even when another client owns input; maximum 8 MiB and a 5-second timeout. |
+| `GET` | <span id="get-audio" />`/audio.wav` | Records `?ms=` milliseconds of desktop audio, 100 to 30000, as a WAVE file. macOS 13 or later and Windows. |
 | `POST` | <span id="post-input" />`/input` | Sends a batch of binary input records. |
 | `GET`, `POST` | <span id="clipboard" />`/clipboard` | Reads or replaces the clipboard text. |
 | `GET` | <span id="get-metrics" />`/metrics` | Returns stream and resource metrics as JSON. |
 | `POST` | <span id="post-grants" />`/grants/watch`, `/grants/control` | Creates a [grant](/docs/remote-access#grants): a credential that opens only view-only streams, or only streams and `/control`. Add `?ttl=SECONDS`, up to 3600, which is also the default, and `connections=1` for a grant that opens one WebSocket. Returns `id`, `token`, `expires_in`, `scope`, and `connections` for a single-connection grant, as JSON. |
 | `DELETE` | <span id="delete-grants" />`/grants/ID` | Revokes the grant with that `id` and closes the connections opened with it. Returns 200. |
 | `GET` | `/`, `/index.html`, `/viewer.js` | Serves the viewer. |
-| WebSocket | `/stream` | Streams video and cursor images when supported. With no query parameter, it claims idle input. Use `?view=1` to watch without input or `?take=1` to take input from the current owner, which closes with code 4001. Add `clipboard=1` to a claiming or takeover stream to receive clipboard notices. |
+| WebSocket | `/stream` | Streams video and cursor images when supported. With no query parameter, it claims idle input. Use `?view=1` to watch without input or `?take=1` to take input from the current owner, which closes with code 4001. Add `clipboard=1` to a claiming or takeover stream to receive clipboard notices. Add `audio=1` as the last parameter of any stream to receive desktop audio as Opus. |
 | WebSocket | `/control` | Sends input and receives a response for each event, without video. It can run next to a view-only `/stream`, and closes with code 4001 when a viewer takes control or code 4003 when it connects while input is owned. |
 
 The viewer HTML is served with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, so another site cannot embed it and forward clicks to the desktop.

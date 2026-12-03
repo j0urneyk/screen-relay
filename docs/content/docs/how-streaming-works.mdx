@@ -48,6 +48,14 @@ When frames arrive at uneven intervals, the viewer holds each frame for a short 
 
 The hold adds to the delay between an action on the VM and the screen. On a very unsteady link, you trade up to 100 ms of latency for smoother motion.
 
+## Sound
+
+On macOS 13 or later and on Windows, the stream carries the desktop's sound as Opus, in 10 ms packets. Each packet carries the time the desktop played it, on the same clock as the video frames.
+
+- The engine sends sound ahead of queued video, without flow control, and drops a viewer's oldest packets when more than 300 ms wait. The bitrate follows the video's: 128 kbps on a fast link, down to 48 kbps on a slow one.
+- The viewer buffers sound for as long as recent packets arrived late, plus its output latency. Lateness that recurs sets the buffer; a single stall does not. When the buffer must shrink or grow, the viewer plays up to 0.5% faster or slower, or skips or waits during a silent moment, so the pitch stays steady.
+- While sound is audible and the picture is moving, the picture waits for the sound by up to 150 ms, so speech stays in sync with lips. The wait grows while the video plays at 90% speed and disappears when the sound stops, so typing and clicking keep their usual latency.
+
 ## When the link stalls
 
 If the engine has frames outstanding and receives no acknowledgement for about 3 seconds, it closes the stream. The viewer reconnects on its own up to five times, with growing delays. After that, it shows a message asking you to reconnect manually. Reloading the page starts a new stream.

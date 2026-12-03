@@ -67,6 +67,7 @@ void feed(AudioFramer& framer, const std::vector<float>& samples, unsigned chann
     at += count;
   }
 }
+#ifdef RELAY_TEST_OPUS
 /** Plays a 1 kHz tone at 44.1 kHz in 10 ms chunks on its own thread, like a backend. */
 std::atomic<int> fake_running{0}, fake_starts{0};
 std::atomic<bool> fake_fail{false};
@@ -108,6 +109,7 @@ bool eventually(Predicate predicate, int ms) {
 uint64_t steadyUs() {
   return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
+#endif
 }  // namespace
 
 int main() {

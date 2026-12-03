@@ -167,7 +167,6 @@ void Server::distributeAudio() {
     { std::lock_guard<std::mutex> lock(stream->mutex); target = stream->flow.target_bitrate; }
     const unsigned wanted = audioBitrate(target);
     bitrate = bitrate ? std::min(bitrate, wanted) : wanted;
-    // Before the first video frame the viewer has no generation to check audio against.
     if (!stream->lastSequence || packets.empty()) continue;
     for (const auto& packet : packets) stream->audio_pending.push_back(packet);
     while (stream->audio_pending.size() > max_audio_pending) { stream->audio_pending.pop_front(); ++stream->audio_dropped; }
@@ -374,7 +373,6 @@ void Server::forgetInput(lws* wsi) {
 int Server::Stream::write(bool proxy) {
   auto* wsi = viewer;
   updateFlow(proxy);
-  // Audio goes ahead of video: packets are small, and a late packet is a gap the listener hears.
   if (lastSequence && !audio_pending.empty() && !lws_partial_buffered(wsi)) {
     { std::lock_guard<std::mutex> lock(mutex); if (failed) return -1; }
     std::vector<uint8_t> wire;
@@ -638,7 +636,6 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
         if (started == AudioHub::Record::unavailable) return errorResponse(wsi, response, HTTP_STATUS_SERVICE_UNAVAILABLE, "audio_unavailable");
         if (started == AudioHub::Record::busy) return errorResponse(wsi, response, HTTP_STATUS_SERVICE_UNAVAILABLE, "busy");
         s->audio_client = wsi; response->image_headers = false; response->offset = 0;
-        // Capture can take a few seconds to start; the recording window begins once it runs.
         s->audio_deadline_us = nowUs() + ms * 1000 + 15000000;
         lws_set_timer_usecs(wsi, 100000); return 0;
       }

@@ -505,7 +505,6 @@ function draw(item: any): boolean {
   }
   item.frame.close();
   stats.drawn++;
-  // Lag before the lip-sync hold, so audio and video timing don't chase each other.
   const lag = performance.now() - item.timestamp / 1000 - item.base - syncHoldMs;
   videoLagMs = stats.drawn > 1 && Math.abs(lag - videoLagMs) < 500 ? videoLagMs * 0.9 + lag * 0.1 : lag;
   videoBase = item.base; lastFrameArrival = item.arrived;
@@ -858,7 +857,6 @@ function loadCapabilities() {
       audioAvailable = data?.audio === true;
       applyControl();
       applySound();
-      // An engine without audio ignores audio=1; stop the local audio graph once that is known.
       if (!audioAvailable && hadAudio !== false) audio.stop();
     })
     .catch(() => {});
@@ -1084,7 +1082,6 @@ const toolbarActions: Record<string, (button: Element) => void> = {
   sound: () => {
     soundOn = !soundOn;
     store('relay.sound', soundOn ? '1' : '0');
-    // Starting here, inside the click, lets the browser play sound right away.
     if (soundOn) void audio.start();
     connect();
   },

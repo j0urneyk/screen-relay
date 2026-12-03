@@ -60,14 +60,12 @@ class AudioHub {
   std::atomic<unsigned> bitrate_{64000};
   std::atomic<size_t> subscribers_{0};
 
-  // Control thread state.
   std::mutex control_mutex_;
   std::condition_variable changed_;
   bool stopping_ = false;
   std::unique_ptr<AudioSource> source_;
   std::thread thread_;
 
-  // Data path, shared by the backend thread and the service thread.
   std::mutex data_mutex_;
   AudioFramer framer_;
   std::deque<AudioPacket> packets_;
@@ -75,10 +73,10 @@ class AudioHub {
   uint32_t sequence_ = 0;
   bool running_ = false;
   std::string error_;
-  unsigned record_ms_ = 0;            // a recording waiting for capture to start
-  bool record_failed_ = false;        // capture failed to start for that recording
+  unsigned record_ms_ = 0;
+  bool record_failed_ = false;
   std::unique_ptr<AudioRecorder> recorder_;
-  float input_peak_ = 0;  // since the last metrics read
+  float input_peak_ = 0;
   uint64_t input_frames_ = 0, last_input_age_us_ = 0, packets_encoded_ = 0, packets_dropped_ = 0, bytes_encoded_ = 0, starts_ = 0;
 };
-}  // namespace relay
+}

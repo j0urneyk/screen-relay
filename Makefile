@@ -29,7 +29,6 @@ BACKEND_PKGS = $(sort $(foreach backend,$(BACKENDS),$(BACKEND_PKGS_$(backend))))
 BACKEND_DIRS = $(sort $(foreach backend,$(BACKENDS),$(BACKEND_DIR_$(backend))))
 BACKEND_CPPFLAGS = $(foreach backend,$(sort $(BACKENDS)),-DRELAY_BACKEND_$(backend) $(BACKEND_FLAGS_$(backend)))
 CODEC_PKGS = x264
-# System audio capture exists on macOS and Windows; those builds encode it with Opus.
 AUDIO_BACKENDS = $(filter macos windows,$(BACKENDS))
 AUDIO_PKGS = $(if $(AUDIO_BACKENDS),opus)
 AUDIO_SRCS = $(if $(AUDIO_BACKENDS),src/engine/audio/opus.cpp,src/engine/audio/none.cpp)

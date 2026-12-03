@@ -174,6 +174,31 @@ screen-relay screenshot /tmp/relay.png
 | --- | --- |
 | `file` | Destination, default `screen.png`. `-` writes PNG bytes to stdout; incompatible with `--json`. |
 
+### listen
+
+Records what the desktop plays and saves it as a 48 kHz stereo WAVE file. macOS 13 or later and Windows engines capture desktop audio; check `capabilities.audio` in `screen-relay status --json`.
+
+```sh
+screen-relay listen --duration 2000
+```
+
+```text
+Saved /home/user/audio.wav
+Length          2000 ms
+Peak            -10.5 dBFS
+Audible         1020 ms
+```
+
+| Argument or option | Meaning |
+| --- | --- |
+| `file` | Destination, default `audio.wav`. `-` writes WAVE bytes to stdout; incompatible with `--json`. |
+| `--duration MS` | Recording length in milliseconds, 100 to 30000. Default `3000`. |
+
+- The recording starts once audio capture runs, which can take a moment on the first call.
+- JSON output has `audio.path`, `bytes`, `durationMs`, `peakDbfs` and `rmsDbfs` (`null` for digital silence), `activeMs`, and `silent`.
+- `activeMs` is how long the level stayed above -50 dBFS. `silent` is `true` when no sample reached -60 dBFS.
+- An engine that can't capture audio fails with `audio_unavailable`.
+
 ### click
 
 Clicks at the given [screen coordinates](#input-rules).
@@ -398,6 +423,7 @@ Color follows, in order:
 | `down` | `session`, `outcome` |
 | `status` | `session` |
 | `screenshot` | `screenshot` (`path`, `width`, `height`, `bytes`), `outcome` |
+| `listen` | `audio` (`path`, `bytes`, `durationMs`, `peakDbfs`, `rmsDbfs`, `activeMs`, `silent`), `outcome` |
 | Input commands | `input.events`, `outcome` |
 | `clipboard get` | `clipboard` (`text`, `bytes`) |
 | `clipboard set` | `clipboard` (`bytes`), `outcome` |
@@ -429,7 +455,8 @@ Each `next` entry has `command` and `argv`. `data` can contain `component`, `log
 | `forbidden` | Host or Origin rejected. Use the `--public` origin or a loopback page whose origin matches the address it connects to, or list a browser page's origin in `--allow-origin`. |
 | `unsupported_input` | Backend cannot produce the input. Change input or keyboard layout. |
 | `clipboard_unavailable` | The desktop has no clipboard the engine can use, or the app that owns it did not answer. Check `capabilities.clipboard` in `screen-relay status --json`. |
-| `busy` | Input is owned, the queue is full, or a screenshot is in progress. Release control or retry. |
+| `audio_unavailable` | The engine can't capture desktop audio. Use a macOS 13 or later or Windows engine, grant **Screen & System Audio Recording** on a Mac, or enable an output device on Windows, then check `capabilities.audio` in `screen-relay status --json`. |
+| `busy` | Input is owned, the queue is full, or a screenshot or audio recording is in progress. Release control or retry. |
 | `control_taken` | A viewer took control and ended the SDK control session. Connect again after the viewer releases control. |
 | `unreachable` | Connection, DNS, or TLS failed. Check URL and certificate. |
 | `timeout` | Startup or request timed out. Check logs or raise `--timeout`. |

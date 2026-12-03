@@ -1,4 +1,4 @@
-import { cmdClick, cmdClipboard, cmdInput, cmdKey, cmdMove, cmdScreenshot, cmdScroll, cmdType } from './client.js';
+import { cmdClick, cmdClipboard, cmdInput, cmdKey, cmdListen, cmdMove, cmdScreenshot, cmdScroll, cmdType } from './client.js';
 import { BACKENDS, allowedOrigins } from './config.js';
 import { cmdDoctor } from './host/doctor.js';
 import { cmdDown, cmdLogs, cmdRun, cmdStatus, cmdUp, COMPONENTS } from './host/session_commands.js';
@@ -126,6 +126,20 @@ export const commands: Record<string, Command> = {
   },
   doctor: { summary: 'Check this machine and show fixes', group: 'Machine', runsOn: 'vm', arguments: [], options: [configOption], examples: example('Check host dependencies', 'screen-relay doctor'), notes: ['On Linux, checks the x11 backend unless SCREEN_RELAY_BACKEND or the config backend key says otherwise; run SCREEN_RELAY_BACKEND=wayland screen-relay doctor for Wayland. On macOS, checks the macos backend. On Windows, checks the windows backend, MSYS2 and the desktop session.'], resultSchema: { checks: 'array', summary: 'object' }, run: cmdDoctor },
   screenshot: { summary: 'Save a PNG of the screen', group: 'Control', runsOn: 'client', arguments: [{ name: 'file', type: 'string', valueHint: 'file', summary: 'Destination path, or - for PNG stdout', default: 'screen.png' }], options: client, examples: example('Save the current screen', 'screen-relay screenshot screen.png'), notes: ['Use - to write PNG bytes to stdout. This cannot be combined with --json.'], resultSchema: { screenshot: { path: 'string', width: 'number', height: 'number', bytes: 'number' }, outcome: 'saved' }, validate: (args) => args.file === '-' && args.json ? 'PNG stdout cannot be combined with --json' : undefined, run: cmdScreenshot },
+  listen: {
+    summary: 'Record what the desktop plays', group: 'Control', runsOn: 'client',
+    arguments: [{ name: 'file', type: 'string', valueHint: 'file', summary: 'Destination WAVE path, or - for WAVE stdout', default: 'audio.wav' }],
+    options: [...client, { name: 'duration', type: 'number', valueHint: '<MS>', summary: 'Recording length in milliseconds, 100 to 30000', default: 3000, validate: (value) => Number.isInteger(value) && Number(value) >= 100 && Number(value) <= 30000 }],
+    examples: example('Check that a video plays sound', 'screen-relay listen --duration 2000'),
+    notes: [
+      'The recording starts once audio capture runs, which can take a moment on the first call.',
+      'macOS 13 or later and Windows engines capture desktop audio; check capabilities.audio in screen-relay status --json.',
+      'activeMs is how long the level stayed above -50 dBFS; silent is true when no sample reached -60 dBFS.',
+      'Use - to write WAVE bytes to stdout. This cannot be combined with --json.',
+    ],
+    resultSchema: { audio: { path: 'string', bytes: 'number', durationMs: 'number', peakDbfs: 'number|null', rmsDbfs: 'number|null', activeMs: 'number', silent: 'boolean' }, outcome: 'saved' },
+    validate: (args) => args.file === '-' && args.json ? 'WAVE stdout cannot be combined with --json' : undefined, run: cmdListen,
+  },
   click: { summary: 'Click at screen coordinates', group: 'Control', runsOn: 'client', arguments: coordinates, options: [...client, { name: 'button', type: 'string', valueHint: '<BUTTON>', summary: 'Select the mouse button', default: 'left', acceptedValues: ['left', 'middle', 'right'] }], examples: example('Click the center', 'screen-relay click 0.5 0.5'), notes: coordinateNotes, resultSchema: inputResult, run: cmdClick },
   move: { summary: 'Move the pointer to screen coordinates', group: 'Control', runsOn: 'client', arguments: coordinates, options: client, examples: example('Move to the center', 'screen-relay move 0.5 0.5'), notes: coordinateNotes, resultSchema: inputResult, run: cmdMove },
   scroll: { summary: 'Scroll at screen coordinates', group: 'Control', runsOn: 'client', arguments: coordinates, options: [...client, ...['dx', 'dy'].map((name): Parameter => ({ name, type: 'number', valueHint: '<NUMBER>', summary: `${name === 'dx' ? 'Horizontal' : 'Vertical'} wheel notches`, default: 0, validate: (value) => Number.isInteger(value) }))], examples: example('Scroll down at the center', 'screen-relay scroll 0.5 0.5 --dy 3'), notes: [...coordinateNotes, 'Positive dy scrolls down; positive dx scrolls right.'], resultSchema: inputResult, validate: (args) => !args.dx && !args.dy ? 'Give a nonzero --dx or --dy' : undefined, run: cmdScroll },

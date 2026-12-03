@@ -5,11 +5,11 @@ import { plan, type Plan } from './transport.js';
 import {
   RelayError, networkError, responseError, baseUrl, integer, encodeInput, encodeInputBatch, comboEvents, textEvents,
   batches, parseMessage, socketTarget, CLOSE_TAKEN, CLOSE_BUSY, MAX_CLIPBOARD_BYTES, MAX_INPUT_BATCH, MAX_INPUT_PENDING,
-  type InputEvent,
+  MIN_RECORD_MS, MAX_RECORD_MS, wavLevels, type AudioLevels, type InputEvent,
 } from '../protocol/index.js';
 
 export { RelayError, ERROR_REASONS } from '../protocol/index.js';
-export type { ErrorClass, ErrorReason, ErrorOptions, NextCommand } from '../protocol/index.js';
+export type { ErrorClass, ErrorReason, ErrorOptions, NextCommand, AudioLevels } from '../protocol/index.js';
 export type { InputEvent };
 export type Input = InputEvent;
 /** Connection settings. `url` is the engine origin (default `http://127.0.0.1:8080`), `token` is the 64-character session token that remote hosts require, and `timeout` is in milliseconds (default 10000). `ca` trusts a CA bundle and still checks the URL host name; `certificate` pins one exact server certificate and skips the host name check. */
@@ -24,7 +24,13 @@ export interface Capabilities {
   input_endpoint: string; max_input_batch: number;
   cursor: boolean; audio: boolean; clipboard: boolean; resize: boolean; ime: boolean;
   clipboard_endpoint?: string; max_clipboard_bytes?: number;
+  /** `/audio.wav` on engines that capture desktop audio; check `audio` before calling `listen`. */
+  audio_endpoint?: string;
 }
+/** A recording of what the desktop played: a 48 kHz stereo 16-bit WAVE file and its levels. */
+export interface AudioRecording extends AudioLevels { wav: Uint8Array }
+/** `durationMs` is 100 to 30000 (default 3000). With `path`, the WAVE file is also written there. */
+export interface ListenOptions { durationMs?: number; path?: string }
 /** Sends each call as its own request. Coordinates are fractions of the screen from 0 to 1, and `screenshot` resolves to PNG bytes. */
 export interface Client {
   status(): Promise<Status>;
@@ -40,6 +46,8 @@ export interface Client {
   clipboard(): Promise<string>;
   /** Replaces the desktop clipboard with text of up to 256 KiB of UTF-8; an empty string clears it. */
   setClipboard(text: string): Promise<void>;
+  /** Records what the desktop plays for `durationMs`, starting once capture runs. macOS 13+ and Windows engines. */
+  listen(options?: ListenOptions): Promise<AudioRecording>;
 }
 /** A control connection that owns input until `close()`, or until a viewer takes control, which rejects with `control_taken`. `input` sends one raw event. */
 export interface Session {
@@ -234,6 +242,19 @@ export async function screenshot(options: ClientOptions = {}, path?: string): Pr
   return bytes;
 }
 
+/** Records desktop audio. The request waits for the recording, plus up to 15 s for capture to start. */
+export async function listen(options: ClientOptions = {}, { durationMs = 3000, path }: ListenOptions = {}): Promise<AudioRecording> {
+  integer(durationMs, MIN_RECORD_MS, MAX_RECORD_MS, 'durationMs');
+  const server = target({ ...options, timeout: Math.max(options.timeout ?? 10000, durationMs + 20000) });
+  const wav = await request<Uint8Array>(server, `/audio.wav?ms=${durationMs}`, true);
+  const levels = wavLevels(wav);
+  if (path !== undefined) {
+    try { await writeFile(path, wav); }
+    catch (error) { throw new RelayError('io_error', `Audio write failed: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+  return { wav, ...levels };
+}
+
 export function createClient(options: ClientOptions = {}): Client {
   const server = target(options);
   const send = async (groups: InputEvent[][]): Promise<InputResult> => {
@@ -264,6 +285,7 @@ export function createClient(options: ClientOptions = {}): Client {
     capabilities: () => request(server, '/capabilities'),
     status: () => request(server, '/metrics'),
     screenshot: () => request(server, '/screenshot.png', true),
+    listen: (listenOptions) => listen({ ...options, url: server.base.href, timeout: server.timeout, token: server.token }, listenOptions),
     async click(x, y, { button = 'left' } = {}) {
       const buttons = { left: 1, middle: 2, right: 3 } as const;
       if (!Object.hasOwn(buttons, button)) throw new RelayError('invalid_input', 'Invalid button');

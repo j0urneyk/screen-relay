@@ -19,7 +19,7 @@ std::string quoted(const std::string& text) {
   }
   return out + '"';
 }
-}  // namespace
+}
 
 AudioHub::AudioHub(Factory factory, std::function<void()> wake)
     : factory_(factory), wake_(std::move(wake)), framer_([this](const float* stereo, uint64_t captured_us) { emit(stereo, captured_us); }) {
@@ -173,7 +173,7 @@ void AudioHub::run() {
       {
         std::lock_guard<std::mutex> lock(data_mutex_);
         framer_.reset();
-        running_ = true;  // deliver() may run as soon as start begins
+        running_ = true;
       }
       source_->start([this](const float* samples, size_t frames, unsigned channels, unsigned rate, uint64_t captured_us) {
         deliver(samples, frames, channels, rate, captured_us);
@@ -196,4 +196,4 @@ void AudioHub::run() {
   { std::lock_guard<std::mutex> lock(data_mutex_); running = running_; running_ = false; }
   if (running && source_) source_->stop();
 }
-}  // namespace relay
+}

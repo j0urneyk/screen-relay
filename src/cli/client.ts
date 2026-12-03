@@ -83,6 +83,7 @@ const RECOVERY: Partial<Record<string, string>> = {
   unsupported_input: 'Use screen-relay type for layout-neutral text.',
   disconnected: 'Retry the command.',
   clipboard_unavailable: 'Run screen-relay status --json and check capabilities.clipboard.',
+  audio_unavailable: 'Desktop audio needs a macOS 13+ or Windows engine. Run screen-relay status --json and check capabilities.audio, then screen-relay logs engine.',
 };
 
 /** Turns an SDK error into the CLI failure shape the documented commands and exit codes use. */
@@ -152,6 +153,24 @@ export async function cmdScreenshot(args: Args): Promise<number> {
   const path = resolve(String(args.file));
   emit(args, { screenshot: { path, bytes: data.length, width, height }, outcome: 'saved' },
     [receipt('Saved', path, args), row('Resolution', `${width}x${height}`), row('Size', size(data.length))].join('\n'), { identifier: path });
+  return 0;
+}
+
+export async function cmdListen(args: Args): Promise<number> {
+  if (args.json && args.file === '-') throw new Failure('invalid_input', '--json cannot be combined with WAVE output on stdout', 'Run `screen-relay listen --help`.');
+  const recording = await withClient(args, (client) => client.listen({ durationMs: Number(args.duration) }));
+  const { wav, ...levels } = recording;
+  if (args.file === '-') {
+    process.stdout.write(wav);
+    return 0;
+  }
+  try { writeFileSync(String(args.file), wav); }
+  catch (error) { throw new Failure('invalid_input', `Cannot write ${args.file}: ${detail(error)}`, 'Check the path.'); }
+  const path = resolve(String(args.file));
+  const level = (value: number | null) => (value === null ? 'silence' : `${value} dBFS`);
+  emit(args, { audio: { path, bytes: wav.length, durationMs: levels.durationMs, peakDbfs: levels.peakDbfs, rmsDbfs: levels.rmsDbfs, activeMs: levels.activeMs, silent: levels.silent }, outcome: 'saved' },
+    [receipt('Saved', path, args), row('Length', `${levels.durationMs} ms`), row('Peak', level(levels.peakDbfs)),
+      row('Audible', levels.silent ? 'no, silent' : `${levels.activeMs} ms`)].join('\n'), { identifier: path });
   return 0;
 }
 

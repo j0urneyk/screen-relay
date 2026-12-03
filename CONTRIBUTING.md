@@ -12,8 +12,8 @@ For the wire format, see [screen-relay wire protocol](PROTOCOL.md).
 | `src/engine/server/` | `main.cpp` (entry point), `config` (arguments, token and origin policy), `wire` (NSL1 encoding), `server` (session, writes, libwebsockets callback, HTTP routes), `metrics` (cgroup parsing), `screenshot` |
 | `src/engine/backends/linux/x11/` | X11 capture (XDamage, MIT-SHM, XFixes cursor) and XTest input primitives |
 | `src/engine/backends/linux/wayland/` | Wayland capture (wlr-screencopy), virtual keyboard and pointer input, Unicode keymap |
-| `src/engine/backends/windows/` | Windows capture (Desktop Duplication, shared per display, mipmap downscaling) and SendInput input primitives |
-| `src/engine/backends/macos/` | macOS capture (ScreenCaptureKit, shared per display), CGEvent input primitives, and display and permission checks |
+| `src/engine/backends/windows/` | Windows capture (Desktop Duplication, shared per display, mipmap downscaling), WASAPI loopback audio, and SendInput input primitives |
+| `src/engine/backends/macos/` | macOS capture (ScreenCaptureKit, shared per display), system audio capture, CGEvent input primitives, and display and permission checks |
 | `src/protocol/` | Runtime-neutral wire constants, input encoding, server message parsing, socket targets, HID key table, key-combo and text parsing, origin and token rules. Built without Node imports and exported as `screen-relay/protocol`. |
 | `src/sdk/` | Node client library on top of the protocol |
 | `src/cli/` | The `screen-relay` CLI: argument parsing, output, client commands on the SDK, host commands that supervise the display, desktop, and engine |
@@ -115,6 +115,24 @@ Color: little-endian BGRA and big-endian ARGB convert to NV12 with limited-range
 4. Build with `make BACKENDS=<name>`. The default is `x11`; quote a space-separated list to build multiple backends, such as `make BACKENDS="x11 wayland"`.
 5. For Wayland protocols, vendor their XML under `src/engine/backends/linux/wayland/protocols/` and add each protocol name to `WAYLAND_PROTOCOLS` in the `Makefile`. The Wayland build uses `wayland-scanner` to generate client headers and private protocol code under `build/protocols/`.
 6. Implement capture, the input primitives, and the clipboard only: map a HID usage to a native key, press and release a native key or button, type a Unicode codepoint, move, scroll, reset locks, flush, `dimensions`, and `name`. Core owns protocol validation, coordinate mapping, held input, and the size limits. `src/engine/core/` and `src/engine/server/` must not include backend headers.
+
+## Audio
+
+```text
+AudioSource (macOS: a second ScreenCaptureKit stream; Windows: WASAPI loopback)
+  -> AudioHub: AudioFramer (48 kHz stereo, 10 ms frames) -> Opus (CELT, restricted low delay)
+  -> per-viewer queue, written ahead of video on /stream?...&audio=1 (type 8)
+  -> AudioRecorder for GET /audio.wav
+  -> viewer: AudioDecoder -> AudioClock (delay) -> AudioWorklet PlayoutBuffer
+```
+
+- `AudioSource` (`src/engine/core/audio.hpp`) delivers interleaved float samples of any rate and channel count from a backend thread, stamped with the steady-clock time the desktop played the first sample. That is the clock video capture times use, so the viewer can line sound up with the picture. Backends turn a device timestamp's age into that clock: the host-clock presentation time on macOS, the QPC position on Windows.
+- `AudioFramer` resamples with a Blackman-windowed sinc and cuts 10 ms frames. Frame times come from the sample count and slew 1% per chunk toward the backend's timestamps, so timestamp jitter never reaches the viewer and a device clock that runs fast or slow doesn't drift away from video. A jump over 20 ms restarts timing.
+- `AudioHub` (`src/engine/server/audio.cpp`) starts the backend from its own thread while a viewer listens or a recording is pending, and stops it two seconds after the last one ends, so a slow start never blocks the service thread. It encodes once for every viewer. The bitrate is `audioBitrate` of the slowest listening viewer's video target.
+- The service thread writes a viewer's audio before its video and keeps at most 30 packets per viewer. Audio has no ACKs and doesn't count toward video flow control.
+- The macOS audio stream runs at 60 frames per second of a 2 by 2 image. At one frame per second, ScreenCaptureKit delivered 0.23% fewer samples than its timestamps claimed and the pitch wavered; at 60 the sample count matched exactly. ScreenCaptureKit hands audio over about 55 ms after the Mac plays it, in 20 ms buffers on a 21.3 ms cycle.
+- The viewer measures each packet's lateness when its samples reach the worklet. `AudioClock` sets the delay from the largest per-second lateness outside the worst second and its neighbors, plus the output latency from `getOutputTimestamp`, so recurring lateness is covered and a single stall is not. `PlayoutBuffer` corrects errors at up to 0.5% speed, at once during silence, and by skipping or waiting past 60 ms. While sound is audible, video frames wait for it by up to 150 ms.
+- Tests: `make test-audio` covers the resampler, drift, recorder, Opus round trip, and the hub with a fake backend. `tests/unit/viewer-audio.test.mjs` simulates jitter, stalls, drift, and output latency against the shipped worklet code. `node tests/e2e/audio-latency.mjs` measures audio latency, video latency, and lip sync through a real engine on a Mac or Windows PC; it shows a flashing window and plays clicks on that desktop.
 
 ## How install works
 

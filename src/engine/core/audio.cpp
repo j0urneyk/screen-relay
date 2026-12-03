@@ -11,7 +11,7 @@ constexpr int kernel_zeros = 16, kernel_steps = 256;
 constexpr double slew = 0.01;
 
 float sample(float value) { return std::isfinite(value) ? std::clamp(value, -1.0f, 1.0f) : 0.0f; }
-}  // namespace
+}
 
 AudioFramer::AudioFramer(Emit emit) : emit_(std::move(emit)) { frame_.reserve(audio_frame_samples * audio_channels); }
 
@@ -26,7 +26,6 @@ void AudioFramer::restart(unsigned rate, uint64_t captured_us) {
   history_.clear(); frame_.clear(); kernel_.clear();
   half_ = 0;
   if (rate == audio_rate) return;
-  // A Blackman-windowed sinc low-pass at the lower Nyquist rate, tabulated over input-sample distance.
   scale_ = std::min(1.0, double(audio_rate) / rate);
   half_ = int(std::ceil(kernel_zeros / scale_));
   kernel_.resize(size_t(half_) * kernel_steps + 2);
@@ -63,8 +62,8 @@ void AudioFramer::push(const float* samples, size_t frames, unsigned channels, u
     const float* p = samples + i * channels;
     if (channels == 1) { left = right = sample(p[0]); return; }
     left = p[0]; right = p[1];
-    if (channels >= 3) { left += 0.7071f * p[2]; right += 0.7071f * p[2]; }      // front center
-    if (channels >= 6) { left += 0.7071f * p[4]; right += 0.7071f * p[5]; }      // surround pair after LFE
+    if (channels >= 3) { left += 0.7071f * p[2]; right += 0.7071f * p[2]; }
+    if (channels >= 6) { left += 0.7071f * p[4]; right += 0.7071f * p[5]; }
     left = sample(left); right = sample(right);
   };
   if (rate_ == audio_rate) {
@@ -95,14 +94,13 @@ void AudioFramer::push(const float* samples, size_t frames, unsigned channels, u
       const double fraction = distance - double(index);
       const double weight = kernel_[index] + (kernel_[index + 1] - kernel_[index]) * fraction;
       total += weight;
-      if (k < int64_t(base_)) continue;  // before the first sample: silence
+      if (k < int64_t(base_)) continue;
       const float* p = history_.data() + size_t(k - int64_t(base_)) * 2;
       left += weight * p[0]; right += weight * p[1];
     }
     if (total > 0) { left /= total; right /= total; }
     output(sample(float(left)), sample(float(right)));
   }
-  // Keep only the input the next output sample can reach.
   const int64_t keep = int64_t(std::floor(double(emitted_) * step_)) - half_ + 1;
   if (keep > int64_t(base_) + 4096) {
     const size_t drop = size_t(keep - int64_t(base_));
@@ -144,4 +142,4 @@ std::vector<uint8_t> AudioRecorder::wav() const {
   for (size_t i = 0; i < samples_.size(); ++i) put16(44 + i * 2, uint16_t(samples_[i]));
   return out;
 }
-}  // namespace relay
+}
