@@ -46,7 +46,7 @@ ENGINE_SRCS = $(CORE_SRCS) $(wildcard src/engine/server/*.cpp) $(BACKEND_SRCS) $
 HEADERS = $(wildcard src/engine/*/*.hpp src/engine/backends/linux/*.hpp) $(foreach dir,$(BACKEND_DIRS),$(wildcard src/engine/backends/$(dir)/*.hpp))
 
 WAYLAND_PROTOCOLS = wlr-data-control-unstable-v1 wlr-screencopy-unstable-v1 wlr-virtual-pointer-unstable-v1 virtual-keyboard-unstable-v1
-.PHONY: all deps install test test-audio test-color test-flow test-capture-bucket test-cpu-budget test-surface-budget test-png-fit test-input test-backend test-server test-keymap test-macos-keys clean FORCE
+.PHONY: all deps install tap-latency test test-audio test-color test-flow test-capture-bucket test-cpu-budget test-surface-budget test-png-fit test-input test-backend test-server test-keymap test-macos-keys clean FORCE
 all: relay-engine
 
 ifeq ($(HAS_WAYLAND),wayland)
@@ -176,6 +176,13 @@ build/keymap-test: tests/unit/keymap-test.cpp src/engine/backends/linux/wayland/
 
 test-keymap: build/keymap-test
 	./build/keymap-test
+
+build/tap-latency: tests/native/tap-latency.mm src/engine/backends/macos/audio.mm src/engine/backends/macos/display.mm src/engine/core/audio.hpp
+	mkdir -p build
+	$(CXX) -Isrc/engine $(CXXFLAGS) -fobjc-arc $(BACKEND_FLAGS_macos) tests/native/tap-latency.mm src/engine/backends/macos/audio.mm src/engine/backends/macos/display.mm -o $@ $(BACKEND_LIBS_macos) -framework AudioToolbox
+
+tap-latency: build/tap-latency
+	RELAY_AUDIO_CAPTURE=tap RELAY_TAP_INCLUDE_SELF=1 ./build/tap-latency
 
 build/macos-keys-test: tests/unit/macos-keys-test.cpp src/engine/backends/macos/keys.hpp src/engine/backends/linux/keycodes.hpp
 	mkdir -p build

@@ -261,7 +261,7 @@ const summary = {
   withinEbuR37: valid.filter((r) => r.avMs >= -40 && r.avMs <= 60).length,
   stimulusOutputLatencyMs: +(log[0]?.outputLatencyMs ?? 0).toFixed(1),
   audioStages: { tapAgeMs: metrics.audio_input_age_ms, ...stages('audio', ['captureToArrival', 'arrivalToDecoded', 'decodedToHeard']) },
-  videoStages: { encodeMsMean: metrics.encode_ms_mean, convertMsMean: metrics.convert_ms_mean, captureMsMean: metrics.capture_ms_mean,
+  videoStages: { frameAgeMsMean: metrics.frame_age_ms_mean, encodeMsMean: metrics.encode_ms_mean, convertMsMean: metrics.convert_ms_mean, captureMsMean: metrics.capture_ms_mean,
     ...stages('video', ['captureToArrival', 'arrivalToDecoded', 'decodedToDrawn']) },
   viewerAudio: result.stats,
   engine: Object.fromEntries(Object.entries(metrics).filter(([k]) => k.startsWith('audio') || ['target_bitrate_bps', 'min_rtt_ms'].includes(k))),

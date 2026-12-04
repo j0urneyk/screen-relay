@@ -25,6 +25,8 @@ struct CaptureStats {
   uint64_t capture_ns = 0;
   uint64_t convert_ns = 0;
   uint64_t encode_ns = 0;
+  /// Time from the display showing a frame to the encoder taking it, over the frames whose source knows when.
+  uint64_t age_ns = 0, aged = 0;
 };
 
 struct CaptureSettings {

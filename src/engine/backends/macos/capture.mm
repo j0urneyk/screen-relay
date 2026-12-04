@@ -82,6 +82,7 @@ struct CaptureState {
   std::vector<uint8_t> image;
   std::vector<MacCapture*> sources;
   bool haveFrame = false;
+  uint64_t shown_us = 0;
   std::string failure;
 
   void fail(const std::string& message);
@@ -216,6 +217,7 @@ class MacCapture final : public CaptureSource {
   WaitHandle fd() const override { return ready.handle(); }
   std::pair<int, int> dimensions() const override { return {width, height}; }
   PixelFormat pixelFormat() const override { return PixelFormat::BGRA; }
+  uint64_t shownUs() const override { return shown; }
   bool drainDamage() override {
     std::lock_guard<std::mutex> lock(mutex);
     ready.consume();
@@ -233,6 +235,7 @@ class MacCapture final : public CaptureSource {
     }
     std::lock_guard<std::mutex> lock(state->mutex);
     if (!state->failure.empty()) throw std::runtime_error(state->failure);
+    shown = state->shown_us;
     if (lastFull) std::memcpy(front.data(), state->image.data(), front.size());
     else for (const auto& rect : rects)
       for (int y = rect.y; y < rect.y + rect.height; ++y)
@@ -257,6 +260,7 @@ class MacCapture final : public CaptureSource {
   std::shared_ptr<SharedCapture> shared;
   std::shared_ptr<CaptureState> state;
   int width, height;
+  uint64_t shown = 0;
   Wake ready;
   std::mutex mutex;
   std::vector<uint8_t> front;
@@ -327,8 +331,12 @@ void CaptureState::frame(CMSampleBufferRef sample) {
   const size_t stride = CVPixelBufferGetBytesPerRow(buffer);
   if (!pixels || stride < size_t(display.width) * 4)
     throw std::runtime_error("Screen capture returned an invalid image stride");
+  const CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+  const double age = CMTIME_IS_VALID(pts) ? CMTimeGetSeconds(CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), pts)) : -1;
+  const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
   std::lock_guard<std::mutex> lock(mutex);
   if (!failure.empty()) return;
+  shown_us = age >= 0 && age < 1 ? now - uint64_t(age * 1e6) : 0;
   full = full || !haveFrame;
   if (full) rects = {{0, 0, display.width, display.height}};
   for (const auto& rect : rects)

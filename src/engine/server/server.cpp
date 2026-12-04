@@ -69,7 +69,8 @@ namespace {
 std::string captureMetrics(const CaptureStats& stats) {
   const auto mean = [](uint64_t ns, uint64_t count) { return std::to_string(count ? double(ns) / double(count) / 1e6 : 0.0); };
   return ",\"capture_ms_mean\":" + mean(stats.capture_ns, stats.captures) + ",\"convert_ms_mean\":" + mean(stats.convert_ns, stats.encoded) +
-         ",\"encode_ms_mean\":" + mean(stats.encode_ns, stats.encoded) + ",\"frames_captured\":" + std::to_string(stats.captures);
+         ",\"encode_ms_mean\":" + mean(stats.encode_ns, stats.encoded) + ",\"frame_age_ms_mean\":" + mean(stats.age_ns, stats.aged) +
+         ",\"frames_captured\":" + std::to_string(stats.captures);
 }
 }  // namespace
 Server::Stream::Stream(Server& server) : capture([this, &server](EncodedFrame&& frame) {

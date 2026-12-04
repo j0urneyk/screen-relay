@@ -204,7 +204,8 @@ class API_AVAILABLE(macos(14.2)) TapAudio final : public AudioSource {
     AudioObjectID self = kAudioObjectUnknown;
     UInt32 size = sizeof(self);
     NSArray<NSNumber*>* excluded = @[];
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &translate, sizeof(pid), &pid, &size, &self) == noErr && self != kAudioObjectUnknown)
+    if (!std::getenv("RELAY_TAP_INCLUDE_SELF") &&
+        AudioObjectGetPropertyData(kAudioObjectSystemObject, &translate, sizeof(pid), &pid, &size, &self) == noErr && self != kAudioObjectUnknown)
       excluded = @[@(self)];
     CATapDescription* description = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:excluded];
     description.name = @"screen-relay";
@@ -239,7 +240,7 @@ class API_AVAILABLE(macos(14.2)) TapAudio final : public AudioSource {
       throw std::runtime_error("The system audio tap uses a sample format the engine can't read");
     const unsigned channels = format.mChannelsPerFrame, rate = unsigned(std::lround(format.mSampleRate));
     const bool planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved;
-    UInt32 frames = 64;
+    UInt32 frames = 32;
     const AudioObjectPropertyAddress bufferSize{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     AudioObjectSetPropertyData(device, &bufferSize, 0, nullptr, sizeof(frames), &frames);
     auto shared = state;

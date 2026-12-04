@@ -25,7 +25,8 @@ constexpr GUID float_subtype = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0
 constexpr GUID pcm_subtype = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 /// Shared-mode buffer the audio engine fills between polls: 20 ms in 100 ns units.
 constexpr REFERENCE_TIME buffer_duration = 200000;
-constexpr auto poll_interval = std::chrono::milliseconds(5);
+/// Longest wait for a buffer-ready event; WASAPI signals none while nothing plays.
+constexpr DWORD event_wait_ms = 20;
 
 uint64_t nowUs() {
   return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -109,6 +110,7 @@ class WasapiAudio final : public AudioSource {
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
     WAVEFORMATEX* format = nullptr;
+    HANDLE ready = nullptr;
     Sample type = Sample::float32;
     std::string error;
     HRESULT code = S_OK;
@@ -122,8 +124,13 @@ class WasapiAudio final : public AudioSource {
       error = describe("Reading the audio output format", code);
     else if (!sampleType(*format, type))
       error = "The audio output uses a sample format the engine can't read";
-    else if (FAILED(code = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, buffer_duration, 0, format, nullptr)))
+    else if (!(ready = CreateEventW(nullptr, FALSE, FALSE, nullptr)))
+      error = describe("Creating the audio event", HRESULT_FROM_WIN32(GetLastError()));
+    else if (FAILED(code = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                              buffer_duration, 0, format, nullptr)))
       error = describe("Starting audio loopback capture", code);
+    else if (FAILED(code = client->SetEventHandle(ready)))
+      error = describe("Setting the audio event", code);
     else if (FAILED(code = client->GetService(IID_PPV_ARGS(&capture))))
       error = describe("Opening the audio capture service", code);
     else if (FAILED(code = client->Start()))
@@ -133,13 +140,15 @@ class WasapiAudio final : public AudioSource {
                 << format->nChannels << " channels)\n";
     }
     started.set_value(error);
-    if (error.empty()) loop(sink, *capture.Get(), *format, type);
+    if (error.empty()) loop(sink, *capture.Get(), *format, type, ready);
     if (client) client->Stop();
     if (format) CoTaskMemFree(format);
     capture.Reset(); client.Reset(); device.Reset(); enumerator.Reset();
+    if (ready) CloseHandle(ready);
     if (SUCCEEDED(apartment)) CoUninitialize();
   }
-  void loop(const AudioSink& sink, IAudioCaptureClient& capture, const WAVEFORMATEX& format, Sample type) {
+  /** Drains every buffer as soon as WASAPI signals one, so delivery doesn't wait on the 15.6 ms default timer tick. */
+  void loop(const AudioSink& sink, IAudioCaptureClient& capture, const WAVEFORMATEX& format, Sample type, HANDLE ready) {
     const unsigned channels = format.nChannels, rate = format.nSamplesPerSec;
     LARGE_INTEGER frequency;
     QueryPerformanceFrequency(&frequency);
@@ -151,7 +160,7 @@ class WasapiAudio final : public AudioSource {
         fail(describe("Reading audio loopback", code));
         return;
       }
-      if (!pending) { std::this_thread::sleep_for(poll_interval); continue; }
+      if (!pending) { WaitForSingleObject(ready, event_wait_ms); continue; }
       BYTE* data = nullptr;
       UINT32 frames = 0;
       DWORD flags = 0;
