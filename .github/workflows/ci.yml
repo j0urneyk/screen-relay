@@ -115,12 +115,16 @@ jobs:
       - name: Record a tone the desktop plays
         shell: bash
         run: |
+          powershell -NoProfile -Command "Get-PnpDevice -Class AudioEndpoint | Format-Table -AutoSize Status, FriendlyName; Get-Service AudioSrv, AudioEndpointBuilder | Format-Table -AutoSize Name, Status"
           node tests/e2e/tone.mjs write tone.wav 1000 6 0.3
-          powershell -NoProfile -Command "(New-Object Media.SoundPlayer '$(cygpath -w "$PWD/tone.wav")').PlaySync()" &
+          start=$(date +%s)
+          powershell -NoProfile -Command "(New-Object Media.SoundPlayer '$(cygpath -w "$PWD/tone.wav")').PlaySync(); 'player exit ' + \$?" &
           player=$!
           sleep 1
           screen-relay listen audio.wav --duration 3000 --json
           wait "$player"
+          echo "player ran $(( $(date +%s) - start )) s"
+          curl -fsS http://127.0.0.1:8080/metrics | tr ',' '\n' | grep audio
           node tests/e2e/tone.mjs check audio.wav 1000 2500
       - name: Show the engine log
         if: failure()
