@@ -16,8 +16,8 @@
 
 namespace relay {
 namespace {
-/// Audio a viewer may have queued, in 10 ms packets, before the oldest is dropped; it bounds how far audio can lag.
-constexpr size_t max_audio_pending = 30;
+/// Audio a viewer may have queued, in 5 ms packets, before the oldest is dropped; it bounds how far audio can lag.
+constexpr size_t max_audio_pending = 60;
 using Clock = std::chrono::steady_clock;
 uint64_t nowUs() {
   return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
@@ -63,6 +63,14 @@ std::optional<FlowControl::TransportSample> streamTransportSample(lws* wsi, size
   return sample;
 }
 #endif
+}  // namespace
+namespace {
+/** Mean time per captured and per encoded frame since the session began. */
+std::string captureMetrics(const CaptureStats& stats) {
+  const auto mean = [](uint64_t ns, uint64_t count) { return std::to_string(count ? double(ns) / double(count) / 1e6 : 0.0); };
+  return ",\"capture_ms_mean\":" + mean(stats.capture_ns, stats.captures) + ",\"convert_ms_mean\":" + mean(stats.convert_ns, stats.encoded) +
+         ",\"encode_ms_mean\":" + mean(stats.encode_ns, stats.encoded) + ",\"frames_captured\":" + std::to_string(stats.captures);
+}
 }  // namespace
 Server::Stream::Stream(Server& server) : capture([this, &server](EncodedFrame&& frame) {
   std::lock_guard<std::mutex> lock(mutex);
@@ -313,7 +321,7 @@ std::string Server::Stream::metrics() {
       ",\"admission_age_ms\":" + std::to_string(flow.admissionAgeUs() / 1000.0) +
       ",\"no_ack_timeout_ms\":" + std::to_string(FlowControl::timeout_us / 1000) +
       ",\"max_frame_age_ms\":" + std::to_string(FlowControl::timeout_us / 1000) +
-      ",\"audio_viewer_dropped\":" + std::to_string(audio_dropped);
+      ",\"audio_viewer_dropped\":" + std::to_string(audio_dropped) + captureMetrics(capture.stats());
 }
 int Server::writeControl(lws* wsi) {
   if (!control_ready && (replies.empty() || !replies.front()->ready.load(std::memory_order_acquire))) return 0;
@@ -503,12 +511,18 @@ int clipboardWrite(lws* wsi, HttpResponse* response, Server* s) {
   if (!s->clipboard.submit(wsi, std::move(text))) return errorResponse(wsi, response, HTTP_STATUS_SERVICE_UNAVAILABLE, "clipboard_busy");
   return 0;
 }
+/** The steady clock that stamps frames and audio, read with the wall clock, so a client on the same machine can line them up. */
+std::string clockMetrics() {
+  const auto steady = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+  const auto epoch = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  return ",\"clock_steady_us\":" + std::to_string(steady) + ",\"clock_epoch_us\":" + std::to_string(epoch);
+}
 int metricsResponse(lws* wsi, HttpResponse* response, Server* server) {
   if (!response) return -1;
   std::string json;
   const bool available = cgroupMetrics(json);
   if (!available) json = "{\"resources_available\":false,\"usage_usec\":null,\"memory_current\":null,\"inactive_file\":null}";
-  json.pop_back(); json += server->metrics() + (server->audio ? server->audio->metrics() : std::string()) + "}";
+  json.pop_back(); json += server->metrics() + (server->audio ? server->audio->metrics() : std::string()) + clockMetrics() + "}";
   if (json.size() > sizeof(response->body)) return -1;
   std::memcpy(response->body, json.data(), json.size());
   response->length = json.size();

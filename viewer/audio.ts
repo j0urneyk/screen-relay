@@ -8,8 +8,8 @@ type AudioMessage = Extract<Message, { type: 'audio' }>;
  */
 export type VideoTiming = { base: number; lagMs: number; lastArrival: number } | null;
 
-/** Sound may trail the picture by this much; listeners notice sound that leads far sooner than sound that lags. */
-const SYNC_TOLERANCE_MS = 15;
+/** Sound may trail the picture by this much. EBU R37 allows 60 ms of lag and 40 ms of lead; lag is the less noticeable side. */
+const SYNC_TOLERANCE_MS = 40;
 /** Longest the picture waits for sound. */
 export const MAX_SYNC_HOLD_MS = 150;
 /** A decoded peak above this is sound someone can hear. */
@@ -68,6 +68,7 @@ export class AudioPlayer {
     onsets: [] as number[], syncHoldMs: 0, audible: false, lastArrivalMs: 0, underrunTimes: [] as number[],
   };
   private lastAudible = -Infinity;
+  private arrivals = new Map<number, number>();
   private context: AudioContext | null = null;
   private node: AudioWorkletNode | null = null;
   private decoder: AudioDecoder | null = null;
@@ -89,7 +90,7 @@ export class AudioPlayer {
     if (this.starting) { void this.context?.resume().then(() => this.syncState()); return this.starting; }
     this.stats.state = 'starting';
     this.starting = (async () => {
-      const context = new AudioContext({ sampleRate: AUDIO_SAMPLE_RATE, latencyHint: 'interactive' });
+      const context = new AudioContext({ sampleRate: AUDIO_SAMPLE_RATE, latencyHint: 0 });
       this.context = context;
       const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
       try { await context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
@@ -141,6 +142,7 @@ export class AudioPlayer {
     this.stats.packets++;
     this.stats.bytes += message.data.byteLength;
     this.stats.lastArrivalMs = arrivedMs;
+    if ((window as any).relayTrace) this.arrivals.set(message.timestamp, arrivedMs);
     this.decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: message.timestamp, data: message.data }));
   }
 
@@ -174,7 +176,11 @@ export class AudioPlayer {
           if (data.numberOfChannels > 1) data.copyTo(right, { planeIndex: 1, format: 'f32-planar' });
           else right.set(left);
           this.stats.decoded++;
-          this.clock.observe(data.timestamp / 1000, performance.now());
+          const decodedAt = performance.now();
+          this.clock.observe(data.timestamp / 1000, decodedAt);
+          (window as any).relayTrace?.push(['audio', data.timestamp / 1000, this.arrivals.get(data.timestamp) ?? decodedAt, decodedAt,
+            data.timestamp / 1000 + this.clock.base + this.clock.delayMs]);
+          this.arrivals.delete(data.timestamp);
           let peak = 0;
           for (let i = 0; i < frames; i += 4) peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
           if (peak > AUDIBLE) this.lastAudible = performance.now();

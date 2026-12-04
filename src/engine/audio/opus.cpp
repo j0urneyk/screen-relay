@@ -3,7 +3,7 @@
 
 namespace relay {
 namespace {
-/// CELT-only Opus at 10 ms: 2.5 ms of algorithmic delay. The stream runs over TCP, so SILK's in-band FEC
+/// CELT-only Opus at 5 ms: 2.5 ms of algorithmic delay. The stream runs over TCP, so SILK's in-band FEC
 /// would only add delay; nothing is lost in transit.
 class OpusAudioEncoder final : public AudioEncoder {
  public:

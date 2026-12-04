@@ -190,6 +190,7 @@ await viewer.eval(`(() => {
     }
   };
   relayAudio.probeOnsets(0.05);
+  window.relayTrace = [];
   return true;
 })()`);
 // Installing the probe stalls the page once; let the viewer settle before the events start.
@@ -211,6 +212,7 @@ const log = await stim.eval(`run(${events})`);
 await sleep(1500);
 const result = await viewer.eval(`(clearInterval(timelineTimer), { timeline,  flashes, onsets: relayAudio.stats.onsets.map((t) => performance.timeOrigin + t), stats: { ...relayAudio.stats, onsets: undefined }, video: { ...nativeStats } })`);
 const metrics = await (await fetch(`http://127.0.0.1:${port}/metrics`)).json();
+const trace = await viewer.eval(`({ origin: performance.timeOrigin, trace: relayTrace })`);
 // A flash nobody saw is often the stimulus window being covered by another window; check it is still visible.
 await stim.eval("document.body.style.background = '#fff'");
 await sleep(600);
@@ -237,6 +239,20 @@ const stat = (key) => {
   const q = (p) => v[Math.min(v.length - 1, Math.floor(p * v.length))];
   return v.length ? { p10: +q(0.1).toFixed(1), p50: +q(0.5).toFixed(1), p90: +q(0.9).toFixed(1), max: +v.at(-1).toFixed(1) } : null;
 };
+// Stage breakdown. Capture times are on the engine's steady clock; /metrics reads it beside the wall clock, which the
+// viewer's performance clock shares, so each stage is in absolute milliseconds on this machine.
+const steadyToPerf = (metrics.clock_epoch_us - metrics.clock_steady_us) / 1000 - trace.origin;
+const stages = (kind, names) => {
+  const rows = trace.trace.filter((r) => r[0] === kind).map(([, capture, ...times]) => [capture + steadyToPerf, ...times.slice(0, names.length)]);
+  const out = {};
+  for (let i = 0; i < names.length; i++) {
+    const v = rows.map((r) => r[i + 1] - r[i]).sort((a, b) => a - b);
+    if (v.length) out[names[i]] = { p50: +v[Math.floor(v.length / 2)].toFixed(1), p90: +v[Math.floor(v.length * 0.9)].toFixed(1) };
+  }
+  const total = rows.map((r) => r.at(-1) - r[0]).sort((a, b) => a - b);
+  if (total.length) out.total = { p50: +total[Math.floor(total.length / 2)].toFixed(1), p90: +total[Math.floor(total.length * 0.9)].toFixed(1) };
+  return out;
+};
 const summary = {
   events, matched: valid.length, stimulusVisibleAtEnd: visibleAtEnd, missedFlashes: rows.filter((r) => r.videoMs === null).length,
   missedClicks: rows.filter((r) => r.audioMs === null).length,
@@ -244,10 +260,13 @@ const summary = {
   // EBU R37: sound may lead the picture by at most 40 ms and trail it by at most 60 ms.
   withinEbuR37: valid.filter((r) => r.avMs >= -40 && r.avMs <= 60).length,
   stimulusOutputLatencyMs: +(log[0]?.outputLatencyMs ?? 0).toFixed(1),
+  audioStages: { tapAgeMs: metrics.audio_input_age_ms, ...stages('audio', ['captureToArrival', 'arrivalToDecoded', 'decodedToHeard']) },
+  videoStages: { encodeMsMean: metrics.encode_ms_mean, convertMsMean: metrics.convert_ms_mean, captureMsMean: metrics.capture_ms_mean,
+    ...stages('video', ['captureToArrival', 'arrivalToDecoded', 'decodedToDrawn']) },
   viewerAudio: result.stats,
   engine: Object.fromEntries(Object.entries(metrics).filter(([k]) => k.startsWith('audio') || ['target_bitrate_bps', 'min_rtt_ms'].includes(k))),
 };
 console.log(JSON.stringify(summary, null, 2));
-if (options.json) writeFileSync(options.json, JSON.stringify({ summary, rows, log, result }, null, 2));
+if (options.json) writeFileSync(options.json, JSON.stringify({ summary, rows, log, result, trace, steadyToPerf }, null, 2));
 stim.close(); viewer.close();
 process.exit(valid.length >= events * 0.8 ? 0 : 1);

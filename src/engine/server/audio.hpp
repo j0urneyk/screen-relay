@@ -24,7 +24,7 @@ class AudioHub {
  public:
   using Factory = std::unique_ptr<AudioSource> (*)();
   /// Packets buffered for the service thread before the oldest is dropped.
-  static constexpr size_t max_packets = 100;
+  static constexpr size_t max_packets = 200;
   AudioHub(Factory factory, std::function<void()> wake);
   ~AudioHub();
   AudioHub(const AudioHub&) = delete;

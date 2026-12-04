@@ -15,8 +15,10 @@ const JITTER_WINDOW_MS = 3000;
 /** Share of recent packets that must arrive before they are due, for the jitter shown in statistics. */
 const JITTER_QUANTILE = 0.99;
 /** Margin over the measured jitter: one packet, plus decode and worklet scheduling. */
-const SAFETY_MS = 12;
-const MIN_DELAY_MS = 20;
+const SAFETY_MS = 7;
+/** Share of the covered lateness added as margin, so long stalls, which vary more, get more room. */
+const PEAK_MARGIN = 0.1;
+const MIN_DELAY_MS = 5;
 /** The delay a stream starts with, before arrivals show what it needs; it then decays toward the need. */
 const INITIAL_DELAY_MS = 60;
 const MAX_DELAY_MS = 400;
@@ -87,7 +89,7 @@ export class AudioClock {
    */
   update(nowMs: number, videoLagMs: number | null, outputMs = 0): number {
     const need = Math.min(MAX_DELAY_MS + outputMs,
-      Math.max(MIN_DELAY_MS, this.peakMs + SAFETY_MS + outputMs, videoLagMs ?? 0));
+      Math.max(MIN_DELAY_MS, this.peakMs + Math.max(SAFETY_MS, this.peakMs * PEAK_MARGIN) + outputMs, videoLagMs ?? 0));
     if (!this.last) this.delayMs = INITIAL_DELAY_MS + outputMs;
     const elapsed = this.last ? nowMs - this.last : 0;
     this.last = nowMs;

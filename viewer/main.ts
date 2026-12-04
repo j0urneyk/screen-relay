@@ -508,6 +508,7 @@ function draw(item: any): boolean {
   const lag = performance.now() - item.timestamp / 1000 - item.base - syncHoldMs;
   videoLagMs = stats.drawn > 1 && Math.abs(lag - videoLagMs) < 500 ? videoLagMs * 0.9 + lag * 0.1 : lag;
   videoBase = item.base; lastFrameArrival = item.arrived;
+  (window as any).relayTrace?.push(['video', item.timestamp / 1000, item.arrived, item.decodedAt, performance.now(), holdMs, syncHoldMs, item.base]);
   const wasReady = ready;
   ready = true;
   if (!wasReady) renderCursor();
@@ -669,6 +670,7 @@ function connect() {
               stats.pendingBytes -= item.bytes;
               stats.outstanding = pending.size;
               item.frame = frame;
+              item.decodedAt = performance.now();
               if (!presentDecoded(item)) return;
               watchPending(current);
             } catch (error: any) {

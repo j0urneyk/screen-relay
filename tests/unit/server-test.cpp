@@ -252,7 +252,7 @@ int main() {
     std::vector<uint8_t> message;
     assert(audioMessage(message, 2, 9, packet));
     const uint8_t expected[] = {0, 0, 'N', 'S', 'L', '1', 1, 8, 0, 0, 0, 0, 0, 9, 0, 0, 0, 5, 0, 0, 0, 15,
-                                0, 1, 2, 3, 4, 5, 6, 7, 0x01, 0xe0, 2, 0, 0xfc, 0xff, 0xfe};
+                                0, 1, 2, 3, 4, 5, 6, 7, 0x00, 0xf0, 2, 0, 0xfc, 0xff, 0xfe};
     assert(message == std::vector<uint8_t>(expected, expected + sizeof(expected)));
     packet.sequence = 0;
     assert(!audioMessage(message, 0, 9, packet));

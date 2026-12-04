@@ -7,8 +7,9 @@
 #include <vector>
 
 namespace relay {
-/// The stream format: 48 kHz stereo, encoded in 10 ms packets.
-constexpr unsigned audio_rate = 48000, audio_channels = 2, audio_frame_samples = 480;
+/// The stream format: 48 kHz stereo, encoded in 5 ms packets.
+constexpr unsigned audio_rate = 48000, audio_channels = 2, audio_frame_samples = 240;
+constexpr uint64_t audio_frame_us = uint64_t(audio_frame_samples) * 1000000 / audio_rate;
 constexpr unsigned max_audio_record_ms = 30000;
 
 /**
@@ -29,7 +30,7 @@ class AudioSource {
   virtual std::string failure() const { return {}; }
 };
 
-/** One encoded 10 ms packet. */
+/** One encoded 5 ms packet. */
 struct AudioPacket {
   uint32_t sequence = 0;
   uint64_t captured_us = 0;
@@ -46,16 +47,15 @@ class AudioEncoder {
 /** The Opus encoder, or null when the engine was built without audio support. */
 std::unique_ptr<AudioEncoder> makeAudioEncoder(std::string& error);
 
-/** Opus bitrate for a viewer whose video target is video_bps: about 1/16 of it, in steps from 48 to 128 kbps. */
+/** Opus bitrate for a viewer whose video target is video_bps: about 1/16 of it, in steps from 64 to 128 kbps. Short packets lose quality below 64 kbps. */
 inline unsigned audioBitrate(uint64_t video_bps) {
   if (video_bps >= 4000000) return 128000;
   if (video_bps >= 2000000) return 96000;
-  if (video_bps >= 1000000) return 64000;
-  return 48000;
+  return 64000;
 }
 
 /**
- * Converts backend chunks of any rate and channel count to 48 kHz stereo and cuts them into 10 ms frames.
+ * Converts backend chunks of any rate and channel count to 48 kHz stereo and cuts them into 5 ms frames.
  *
  * Frame times come from the sample count, so jitter in backend timestamps doesn't reach the viewer, and they slew
  * toward the backend's timestamps so a device clock that runs fast or slow doesn't drift away from video. A jump of

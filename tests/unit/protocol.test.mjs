@@ -117,11 +117,11 @@ test('a clipboard notice is an empty type 7 message', () => {
 
 test('an audio packet is a type 8 message with the capture time and one Opus packet', () => {
   // The same golden bytes as audioMessage in server-test.
-  const golden = Buffer.from('4e534c310108000000000009000000050000000f000102030405060701e00200fcfffe', 'hex');
+  const golden = Buffer.from('4e534c310108000000000009000000050000000f000102030405060700f00200fcfffe', 'hex');
   const message = parseMessage(new Uint8Array(golden));
   assert.equal(message.type, 'audio');
   assert.deepEqual({ ...message, data: hex(message.data) },
-    { type: 'audio', generation: 9, sequence: 5, timestamp: 0x0001020304050607, samples: 480, channels: 2, data: 'fcfffe' });
+    { type: 'audio', generation: 9, sequence: 5, timestamp: 0x0001020304050607, samples: 240, channels: 2, data: 'fcfffe' });
   const variant = (offset, value) => { const bytes = new Uint8Array(golden); bytes[offset] = value; return bytes; };
   assert.throws(() => parseMessage(variant(15, 0)), { reason: 'protocol_error' });       // sequence 0
   assert.throws(() => parseMessage(variant(30, 3)), { reason: 'protocol_error' });       // three channels

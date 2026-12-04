@@ -239,7 +239,7 @@ class API_AVAILABLE(macos(14.2)) TapAudio final : public AudioSource {
       throw std::runtime_error("The system audio tap uses a sample format the engine can't read");
     const unsigned channels = format.mChannelsPerFrame, rate = unsigned(std::lround(format.mSampleRate));
     const bool planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved;
-    UInt32 frames = 256;
+    UInt32 frames = 64;
     const AudioObjectPropertyAddress bufferSize{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     AudioObjectSetPropertyData(device, &bufferSize, 0, nullptr, sizeof(frames), &frames);
     auto shared = state;
