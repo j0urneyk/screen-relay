@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <mmreg.h>
 #include <mmdeviceapi.h>
+#include <propsys.h>
 #include <audioclient.h>
 #include <wrl/client.h>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <iostream>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -33,6 +35,24 @@ std::string describe(const char* action, HRESULT code) {
   std::snprintf(text, sizeof(text), "%s failed (HRESULT 0x%08lX)", action, static_cast<unsigned long>(code));
   if (code == HRESULT(0x80070490)) return std::string(action) + " failed: no audio output device is enabled";
   return text;
+}
+/** The output device's name for the log, such as "Speakers (Realtek Audio)", or empty. */
+std::string deviceName(IMMDevice& device) {
+  constexpr PROPERTYKEY friendly_name = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+  ComPtr<IPropertyStore> store;
+  if (FAILED(device.OpenPropertyStore(STGM_READ, &store))) return {};
+  PROPVARIANT value;
+  PropVariantInit(&value);
+  std::string name;
+  if (SUCCEEDED(store->GetValue(friendly_name, &value)) && value.vt == VT_LPWSTR && value.pwszVal) {
+    const int size = WideCharToMultiByte(CP_UTF8, 0, value.pwszVal, -1, nullptr, 0, nullptr, nullptr);
+    if (size > 1) {
+      name.resize(size_t(size - 1));
+      WideCharToMultiByte(CP_UTF8, 0, value.pwszVal, -1, name.data(), size, nullptr, nullptr);
+    }
+  }
+  PropVariantClear(&value);
+  return name;
 }
 enum class Sample { float32, int16, int32 };
 bool sampleType(const WAVEFORMATEX& format, Sample& type) {
@@ -108,6 +128,10 @@ class WasapiAudio final : public AudioSource {
       error = describe("Opening the audio capture service", code);
     else if (FAILED(code = client->Start()))
       error = describe("Starting the audio client", code);
+    if (error.empty()) {
+      std::cerr << "Capturing audio from " << deviceName(*device.Get()) << " (" << format->nSamplesPerSec << " Hz, "
+                << format->nChannels << " channels)\n";
+    }
     started.set_value(error);
     if (error.empty()) loop(sink, *capture.Get(), *format, type);
     if (client) client->Stop();
