@@ -112,12 +112,21 @@ jobs:
       - run: screen-relay status
       - name: Add a virtual sound card
         uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # v1.0.5
+      - name: Allow audio capture
+        shell: pwsh
+        run: |
+          foreach ($root in 'HKLM:', 'HKCU:') {
+            $key = "$root\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+            New-Item -Path "$key\NonPackaged" -Force | Out-Null
+            Set-ItemProperty -Path $key -Name Value -Value Allow
+            Set-ItemProperty -Path "$key\NonPackaged" -Name Value -Value Allow
+            Get-ItemProperty -Path $key | Select-Object -ExpandProperty Value
+          }
       - name: Record a tone the desktop plays
         shell: bash
         run: |
           powershell -NoProfile -Command "Install-PackageProvider NuGet -Force -Scope CurrentUser | Out-Null; Install-Module AudioDeviceCmdlets -Force -Scope CurrentUser; Get-AudioDevice -List | Format-Table -AutoSize Index, Default, Type, Name; 'volume before: ' + (Get-AudioDevice -PlaybackVolume) + ' muted: ' + (Get-AudioDevice -PlaybackMute); Set-AudioDevice -PlaybackMute 0 | Out-Null; Set-AudioDevice -PlaybackVolume 100 | Out-Null; 'volume after: ' + (Get-AudioDevice -PlaybackVolume) + ' muted: ' + (Get-AudioDevice -PlaybackMute)"
           python -m pip install --quiet soundcard numpy
-          powershell -NoProfile -Command "foreach (\$root in 'HKLM:', 'HKCU:') { \$key = \"\$root\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\"; New-Item -Path \$key -Force | Out-Null; Set-ItemProperty -Path \$key -Name Value -Value Allow; New-Item -Path \"\$key\\NonPackaged\" -Force | Out-Null; Set-ItemProperty -Path \"\$key\\NonPackaged\" -Name Value -Value Allow }; Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone' | Select-Object Value"
           python tests/e2e/windows-audio-probe.py 6 &
           probe=$!
           sleep 2
