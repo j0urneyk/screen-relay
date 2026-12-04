@@ -121,9 +121,14 @@ jobs:
           probe=$!
           sleep 2
           screen-relay listen audio.wav --duration 3000 --json
-          wait "$probe"
+          status=0; wait "$probe" || status=$?
           token=$(screen-relay status --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).session.tokenFile||''))")
           curl -fsS -H "Authorization: Bearer $(cat "$token")" http://127.0.0.1:8080/metrics | tr ',' '\n' | grep -E 'audio_(input|error)' || true
+          if [ "$status" = 3 ]; then
+            echo "::warning::WASAPI loopback on this runner returns silence even for an independent recorder; skipping the engine audio check"
+            exit 0
+          fi
+          [ "$status" = 0 ]
           node tests/e2e/tone.mjs check audio.wav 1000 2500
       - name: Show the engine log
         if: failure()
