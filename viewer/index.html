@@ -41,6 +41,8 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;strok
 .panel label{padding:0 2px 0 4px;color:#a1a1a1}
 #access-token{width:22ch;padding:6px 8px;border:1px solid rgba(255,255,255,.14);border-radius:8px;background:rgba(255,255,255,.06);color:#ededed;font:inherit}
 button:focus-visible,input:focus-visible{outline:2px solid #3b82f6;outline-offset:2px}
+.bar button[data-action=sound][aria-pressed=false] .wave,.bar button[data-action=sound][aria-pressed=true] .mute{display:none}
+.bar button.blocked{box-shadow:inset 0 0 0 1.5px #f5a623}
 #stats{position:fixed;left:8px;bottom:8px;z-index:2;padding:5px 8px;border-radius:6px;background:rgba(12,12,12,.8);
   color:#d4d4d4;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;pointer-events:none}
 </style>
@@ -62,6 +64,7 @@ button:focus-visible,input:focus-visible{outline:2px solid #3b82f6;outline-offse
       <button type="button" data-action="screenshot" aria-label="Save screenshot" title="Save screenshot"><svg viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></svg></button>
       <button type="button" data-action="clipboard" aria-expanded="false" aria-controls="clipboard-panel" aria-label="Clipboard" title="Clipboard" hidden><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
       <button type="button" data-action="control" aria-pressed="false" aria-label="Take control" title="Take control"><svg viewBox="0 0 24 24"><path d="M8 13V6a1.5 1.5 0 0 1 3 0v6M11 12V4.5a1.5 1.5 0 0 1 3 0V12M14 12V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1.5A5.5 5.5 0 0 1 4 14.5V12"/></svg></button>
+      <button type="button" data-action="sound" aria-pressed="false" aria-label="Turn sound on" title="Turn sound on" hidden><svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/><path class="mute" d="m22 9-6 6M16 9l6 6"/></svg></button>
       <button type="button" data-action="stats" aria-pressed="false" aria-label="Stream statistics" title="Stream statistics"><svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></button>
       <button type="button" data-action="connection" aria-expanded="false" aria-controls="connection-panel" aria-label="Connection" title="Connection"><svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg></button>
     </div>

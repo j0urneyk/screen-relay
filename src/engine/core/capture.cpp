@@ -338,6 +338,13 @@ struct CaptureEncoder::Impl {
             if (!refinement) {
               const FrameView view = source->captureChanged(force_idr);
               captured = Clock::now();
+              if (const uint64_t shown = source->shownUs()) {
+                const uint64_t start = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(capture_start.time_since_epoch()).count());
+                if (start > shown && start - shown < 1000000) {
+                  std::lock_guard<std::mutex> lock(mutex);
+                  counters.age_ns += (start - shown) * 1000; ++counters.aged;
+                }
+              }
               require(view.data && view.width > 0 && view.height > 0 &&
                       view.x >= 0 && view.x <= width && view.y >= 0 && view.y <= height &&
                       view.width <= width - view.x && view.height <= height - view.y &&

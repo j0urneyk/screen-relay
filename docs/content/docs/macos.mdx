@@ -9,7 +9,7 @@ On a Mac, screen-relay attaches to the display of the logged-in user. It starts 
 
 ## Requirements
 
-- macOS 12.3 or later, on Apple silicon or Intel. Node 24 and newer need macOS 13.5, so use Node 22 on macOS 12.3 through 13.4.
+- macOS 12.3 or later, on Apple silicon or Intel. Node 24 and newer need macOS 13.5, so use Node 22 on macOS 12.3 through 13.4. Desktop audio needs macOS 13 or later.
 - [Homebrew](https://brew.sh).
 - The Xcode Command Line Tools.
 - A logged-in user session. Start screen-relay from a terminal in that session.
@@ -22,12 +22,12 @@ After [installing the CLI](/docs/getting-started#install-screen-relay), set up t
 screen-relay install
 ```
 
-Setup runs `brew install pkgconf x264 libwebsockets` and builds the engine. Without Homebrew, setup stops and says so. On a Mac, `--backend` accepts only `macos`.
+Setup runs `brew install pkgconf x264 libwebsockets opus` and builds the engine. Without Homebrew, setup stops and says so. On a Mac, `--backend` accepts only `macos`.
 
 ## Grant permissions
 
 1. In **System Settings > Privacy & Security**, enable these for the app that starts screen-relay, such as your terminal:
-   - **Screen & System Audio Recording**, to capture the display.
+   - **Screen & System Audio Recording**, to capture the display and the sound the Mac plays.
    - **Accessibility**, to send keyboard and mouse events.
 2. Restart that app. screen-relay asks for each missing permission once when it starts.
 
@@ -72,6 +72,15 @@ To list the IDs, pass one that does not exist, such as `--output 0`. The engine 
 - The frame rate follows the display's refresh rate, up to `stream.fps`. The setting accepts up to 120.
 - If the display's size or position changes, the stream stops with `The display changed from WxH to WxH or moved; restart screen-relay to stream it`. Run `screen-relay up` again.
 - Text is typed as Unicode characters.
+
+## Desktop audio
+
+On macOS 13 or later, the viewer plays the sound the Mac plays, and `screen-relay listen` records it. The engine captures audio only while a viewer listens or a recording runs, and leaves out its own process.
+
+- The viewer's speaker button turns sound on and off. Browsers start sound only after you click or press a key on the page, so the button shows an orange ring until you do.
+- On macOS 14.2 or later, the engine taps the Mac's audio output directly, and sound reaches the engine about 20 ms after the Mac plays it. On macOS 13 through 14.1, it uses screen capture's audio, which arrives about 55 ms after the Mac plays it, with more variation. The viewer adds the time it buffers against an unsteady link and the browser's output latency.
+- While sound is playing and the picture is moving, the picture waits for the sound, by up to 150 ms, so sound trails the picture by about 30 ms at most and speech stays in sync with lips. When the sound stops, the picture catches up, so typing and clicking keep their usual latency.
+- If you open the viewer on the same Mac it streams, the Mac plays the viewer's sound too, and the stream captures it again as an echo. Turn sound off in that viewer.
 
 ## Check the machine
 

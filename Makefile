@@ -14,11 +14,11 @@ BACKEND_DIR_x11 = linux/x11
 BACKEND_PKGS_wayland = wayland-client xkbcommon
 BACKEND_DIR_wayland = linux/wayland
 BACKEND_DIR_windows = windows
-BACKEND_LIBS_windows = -ld3d11 -ldxgi -lbcrypt
+BACKEND_LIBS_windows = -ld3d11 -ldxgi -lbcrypt -lole32 -lpropsys
 BACKEND_FLAGS_windows = -DNOMINMAX -D_WIN32_WINNT=0x0A00
 BACKEND_DIR_macos = macos
 BACKEND_FLAGS_macos = -mmacosx-version-min=12.3 -Werror=unguarded-availability-new
-BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Foundation
+BACKEND_LIBS_macos = -framework ScreenCaptureKit -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework ApplicationServices -framework AppKit -framework Foundation
 ifneq ($(filter-out $(AVAILABLE_BACKENDS),$(BACKENDS)),)
 $(error Unknown BACKENDS '$(filter-out $(AVAILABLE_BACKENDS),$(BACKENDS))'; available: $(AVAILABLE_BACKENDS))
 endif
@@ -29,7 +29,10 @@ BACKEND_PKGS = $(sort $(foreach backend,$(BACKENDS),$(BACKEND_PKGS_$(backend))))
 BACKEND_DIRS = $(sort $(foreach backend,$(BACKENDS),$(BACKEND_DIR_$(backend))))
 BACKEND_CPPFLAGS = $(foreach backend,$(sort $(BACKENDS)),-DRELAY_BACKEND_$(backend) $(BACKEND_FLAGS_$(backend)))
 CODEC_PKGS = x264
-PKGS = $(sort $(BACKEND_PKGS) $(CODEC_PKGS) $(PLATFORM_PKGS) libwebsockets zlib)
+AUDIO_BACKENDS = $(filter macos windows,$(BACKENDS))
+AUDIO_PKGS = $(if $(AUDIO_BACKENDS),opus)
+AUDIO_SRCS = $(if $(AUDIO_BACKENDS),src/engine/audio/opus.cpp,src/engine/audio/none.cpp)
+PKGS = $(sort $(BACKEND_PKGS) $(CODEC_PKGS) $(AUDIO_PKGS) $(PLATFORM_PKGS) libwebsockets zlib)
 CPPFLAGS += -Isrc/engine $(BACKEND_CPPFLAGS) $(shell pkg-config --cflags $(PKGS))
 CXXFLAGS ?= -O2
 CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -pthread
@@ -39,11 +42,11 @@ LDLIBS += $(shell pkg-config --libs $(PKGS)) $(BACKEND_LIBS) -pthread
 CORE_SRCS = $(wildcard src/engine/core/*.cpp)
 BACKEND_SRCS = $(foreach dir,$(BACKEND_DIRS),$(wildcard src/engine/backends/$(dir)/*.cpp src/engine/backends/$(dir)/*.mm))
 BACKEND_OBJCXXFLAGS = $(if $(filter %.mm,$(BACKEND_SRCS)),-fobjc-arc)
-ENGINE_SRCS = $(CORE_SRCS) $(wildcard src/engine/server/*.cpp) $(BACKEND_SRCS)
+ENGINE_SRCS = $(CORE_SRCS) $(wildcard src/engine/server/*.cpp) $(BACKEND_SRCS) $(AUDIO_SRCS)
 HEADERS = $(wildcard src/engine/*/*.hpp src/engine/backends/linux/*.hpp) $(foreach dir,$(BACKEND_DIRS),$(wildcard src/engine/backends/$(dir)/*.hpp))
 
 WAYLAND_PROTOCOLS = wlr-data-control-unstable-v1 wlr-screencopy-unstable-v1 wlr-virtual-pointer-unstable-v1 virtual-keyboard-unstable-v1
-.PHONY: all deps install test test-color test-flow test-capture-bucket test-cpu-budget test-surface-budget test-png-fit test-input test-backend test-server test-keymap test-macos-keys clean FORCE
+.PHONY: all deps install tap-latency test test-audio test-color test-flow test-capture-bucket test-cpu-budget test-surface-budget test-png-fit test-input test-backend test-server test-keymap test-macos-keys clean FORCE
 all: relay-engine
 
 ifeq ($(HAS_WAYLAND),wayland)
@@ -95,6 +98,14 @@ build/color-test: tests/unit/color-test.cpp src/engine/core/color.cpp src/engine
 
 test-color: build/color-test
 	./build/color-test
+
+AUDIO_TEST_SRCS = src/engine/core/audio.cpp src/engine/server/audio.cpp $(AUDIO_SRCS)
+build/audio-test: tests/unit/audio-test.cpp $(AUDIO_TEST_SRCS) src/engine/core/audio.hpp src/engine/server/audio.hpp build/backends
+	mkdir -p build
+	$(CXX) -Isrc/engine $(CXXFLAGS) $(if $(AUDIO_BACKENDS),-DRELAY_TEST_OPUS $(shell pkg-config --cflags $(AUDIO_PKGS))) tests/unit/audio-test.cpp $(AUDIO_TEST_SRCS) -o $@ $(if $(AUDIO_BACKENDS),$(shell pkg-config --libs $(AUDIO_PKGS)))
+
+test-audio: build/audio-test
+	./build/audio-test
 
 build/flow-test: tests/unit/flow-test.cpp src/engine/core/flow.hpp
 	mkdir -p build
@@ -166,6 +177,13 @@ build/keymap-test: tests/unit/keymap-test.cpp src/engine/backends/linux/wayland/
 test-keymap: build/keymap-test
 	./build/keymap-test
 
+build/tap-latency: tests/native/tap-latency.mm src/engine/backends/macos/audio.mm src/engine/backends/macos/display.mm src/engine/core/audio.hpp
+	mkdir -p build
+	$(CXX) -Isrc/engine $(CXXFLAGS) -fobjc-arc $(BACKEND_FLAGS_macos) tests/native/tap-latency.mm src/engine/backends/macos/audio.mm src/engine/backends/macos/display.mm -o $@ $(BACKEND_LIBS_macos) -framework AudioToolbox
+
+tap-latency: build/tap-latency
+	RELAY_AUDIO_CAPTURE=tap RELAY_TAP_INCLUDE_SELF=1 ./build/tap-latency
+
 build/macos-keys-test: tests/unit/macos-keys-test.cpp src/engine/backends/macos/keys.hpp src/engine/backends/linux/keycodes.hpp
 	mkdir -p build
 	$(CXX) -Isrc/engine $(CXXFLAGS) tests/unit/macos-keys-test.cpp -o $@ -framework Carbon -framework CoreFoundation
@@ -173,7 +191,7 @@ build/macos-keys-test: tests/unit/macos-keys-test.cpp src/engine/backends/macos/
 test-macos-keys: build/macos-keys-test
 	./build/macos-keys-test
 
-test: test-color test-flow test-capture-bucket test-cpu-budget test-surface-budget test-png-fit test-input test-backend test-server $(if $(HAS_WAYLAND),test-keymap) $(if $(filter macos,$(BACKENDS)),test-macos-keys)
+test: test-audio test-color test-flow test-capture-bucket test-cpu-budget test-surface-budget test-png-fit test-input test-backend test-server $(if $(HAS_WAYLAND),test-keymap) $(if $(filter macos,$(BACKENDS)),test-macos-keys)
 
 clean:
 	rm -rf build relay-engine

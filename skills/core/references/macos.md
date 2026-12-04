@@ -18,7 +18,7 @@ screen-relay install --yes
 
 Grant both to the app that starts screen-relay, such as your terminal, then restart that app:
 
-- Screen Recording: System Settings > Privacy & Security > Screen & System Audio Recording.
+- Screen Recording: System Settings > Privacy & Security > Screen & System Audio Recording. It also covers the desktop audio that `screen-relay listen` records, on macOS 13 or later.
 - Accessibility: System Settings > Privacy & Security > Accessibility.
 
 `screen-relay doctor` reports them in the `permissions` check.

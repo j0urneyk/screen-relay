@@ -55,7 +55,7 @@ try {
 - An SDK control session owns input until it closes or a viewer takes control. A viewer that opens during an SDK control session can watch without interrupting it.
 - Choose **Release control** in a viewer that owns input, or close it, before sending input from the CLI or SDK. Otherwise the call returns `busy`.
 - A viewer that chooses **Take control** ends a control session with `control_taken`.
-- Status, capabilities, screenshots, and the clipboard do not need input control.
+- Status, capabilities, screenshots, audio recordings, and the clipboard do not need input control.
 
 ## Methods
 
@@ -74,8 +74,25 @@ Coordinates are fractions from `0` to `1`, measured from the top-left. See [Inpu
 | `screenshot()` | PNG bytes, without the viewer's cursor overlay. |
 | `clipboard()` | The clipboard text, or an empty string when the clipboard holds no text. |
 | `setClipboard(text)` | Replace the clipboard text; an empty string clears it. Text is UTF-8, up to 256 KiB, without NUL characters. Returns no value. |
+| `listen({ durationMs, path }?)` | Record what the desktop plays for `durationMs`, 100 to 30000 (default 3000). Returns `wav` (48 kHz stereo 16-bit WAVE bytes), `durationMs`, `peakDbfs` and `rmsDbfs` (`null` for digital silence), `activeMs`, and `silent`. Writes the WAVE file to `path` when one is given. macOS 13 or later and Windows engines; check `capabilities().audio`. |
 
-`capabilities(options)`, `status(options)`, and `screenshot(options, path?)` are also standalone exports. `screenshot` returns PNG bytes and writes them to `path` when one is given.
+`capabilities(options)`, `status(options)`, `screenshot(options, path?)`, and `listen(options, { durationMs, path }?)` are also standalone exports. `screenshot` returns PNG bytes and writes them to `path` when one is given.
+
+### Check for sound
+
+`activeMs` is how long the level stayed above -50 dBFS, and `silent` is `true` when no sample reached -60 dBFS. Use them to check that an app played sound:
+
+```js
+import { createClient } from 'screen-relay';
+
+const desktop = createClient();
+await desktop.key('space');
+const { silent, activeMs, peakDbfs } = await desktop.listen({ durationMs: 2000 });
+if (silent) throw new Error('The video is not playing sound');
+console.log(`Sound for ${activeMs} ms, peak ${peakDbfs} dBFS`);
+```
+
+The recording starts once audio capture runs, which can take a moment on the first call, so `listen` resolves a little later than `durationMs`. Its request timeout is at least `durationMs` plus 20 seconds.
 
 Input batches:
 
@@ -132,7 +149,8 @@ Pass these options to `createClient`, the standalone functions, or `connect`. Co
 
 | Reason | Cause and action |
 | --- | --- |
-| `busy` | Another input owner, a full input queue, 32 pending session requests, or another screenshot. Wait for it to finish before retrying. |
+| `busy` | Another input owner, a full input queue, 32 pending session requests, another screenshot, or another audio recording. Wait for it to finish before retrying. |
+| `audio_unavailable` | The engine can't capture desktop audio: it runs on Linux or macOS 12, the Mac lacks the Screen & System Audio Recording permission, or the Windows PC has no enabled output device. Check `capabilities().audio` and `screen-relay logs engine`. |
 | `unauthorized`, `forbidden` | The engine rejected the token, host, or origin. Check the connection settings. |
 | `unreachable`, `timeout` | Check the URL, network, and TLS certificate. Increase `timeout` if needed. |
 | `disconnected` | The control session closed or an HTTP response ended early. If the control session closed, connect again. For input calls, check a screenshot before retrying. |

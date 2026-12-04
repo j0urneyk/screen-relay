@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/audio.hpp"
 #include "core/capture-source.hpp"
 #include "core/clipboard.hpp"
 #include "core/input.hpp"
@@ -14,6 +15,8 @@ struct Backend {
   std::unique_ptr<InputBackend> (*input)();
   /// The desktop clipboard, or null when this desktop has none the engine can use.
   std::unique_ptr<ClipboardBackend> (*clipboard)(ClipboardChanged changed);
+  /// System audio capture, or null when this backend or OS version has none.
+  std::unique_ptr<AudioSource> (*audio)();
 };
 const Backend& defaultBackend();
 const Backend& backendFor(const std::string& name);

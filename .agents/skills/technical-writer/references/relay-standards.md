@@ -32,7 +32,7 @@ On the docs site:
 | viewer | The browser page that shows the desktop. |
 | agent | A program that controls the desktop through the CLI, SDK, or API. |
 | VM commands | `install`, `up`, `down`, `logs`, `run`, `doctor`. They run on the VM. |
-| client commands | `status`, `screenshot`, `click`, `move`, `scroll`, `key`, `type`, `input`. They run on the VM, or anywhere with `--url` and a token. |
+| client commands | `status`, `screenshot`, `listen`, `click`, `move`, `scroll`, `key`, `type`, `input`. They run on the VM, or anywhere with `--url` and a token. |
 | token | The session secret that authorizes remote access. |
 
 Say "one input owner at a time" when describing the viewer, `/control`, and `/input`: only one of them can send input at once.

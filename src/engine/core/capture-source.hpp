@@ -52,6 +52,8 @@ class CaptureSource {
   /** Fills the pixel rectangles changed since the previous capture(); false means unknown, treat the whole frame as changed. */
   virtual bool changedRects(std::vector<DamageRect>& /*rects*/) { return false; }
   virtual bool cursorSupported() const { return false; }
+  /** Steady-clock time, in microseconds, when the display showed the pixels the last capture returned, or 0 when unknown. */
+  virtual uint64_t shownUs() const { return 0; }
   // Called on the source owner thread after draining events, even when video is paused.
   virtual std::optional<CursorImage> cursor(bool /*force*/) { return std::nullopt; }
 };

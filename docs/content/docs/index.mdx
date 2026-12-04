@@ -42,7 +42,8 @@ The engine captures the screen, encodes it as H.264 video, and streams it to the
 
 ## Limits
 
-- Audio, IME, relative pointer, and hardware encoding are not supported. The clipboard carries text only.
+- IME, relative pointer, and hardware encoding are not supported. The clipboard carries text only.
+- Desktop audio works on macOS 13 or later and on Windows: the viewer plays it, and `screen-relay listen` records it. A Linux session has no audio.
 - Three capture failures in a row end the session. `screen-relay logs` shows why.
 
 Control, desktop size, and access rules are covered in [CLI reference](/docs/cli), [Configuration](/docs/configuration), and [Remote access](/docs/remote-access).

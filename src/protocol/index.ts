@@ -17,7 +17,9 @@ export const SUBPROTOCOL = 'nsl1';
 export const CLOSE_TAKEN = 4001;
 /** Close code for a /control socket refused because input is already owned. */
 export const CLOSE_BUSY = 4003;
-export const MESSAGE_TYPES = { frame: 1, ack: 2, input: 3, controlReady: 4, inputResponse: 5, cursor: 6, clipboard: 7 } as const;
+export const MESSAGE_TYPES = { frame: 1, ack: 2, input: 3, controlReady: 4, inputResponse: 5, cursor: 6, clipboard: 7, audio: 8 } as const;
+/** Audio packets are 48 kHz Opus; each carries this many samples per channel. */
+export const AUDIO_SAMPLE_RATE = 48000;
 export const INPUT_TYPES = { keyDown: 1, keyUp: 2, pointerMove: 3, buttonDown: 4, buttonUp: 5, wheel: 6, releaseAll: 7, text: 8 } as const;
 
 export type InputEvent = (
@@ -134,7 +136,7 @@ export function parseHeader(bytes: Uint8Array | ArrayBuffer): Header {
   if (data.byteLength < HEADER_SIZE || data.byteLength > HEADER_SIZE + 12 + MAX_BYTES_IN_FLIGHT) throw new RelayError('protocol_error', 'Invalid message length');
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const type = view.getUint8(5), flags = view.getUint16(6), generation = view.getUint32(8);
-  if (view.getUint32(0) !== MAGIC || view.getUint8(4) !== VERSION || type < 1 || type > 7 ||
+  if (view.getUint32(0) !== MAGIC || view.getUint8(4) !== VERSION || type < 1 || type > MESSAGE_TYPES.audio ||
       flags > (type === MESSAGE_TYPES.frame ? 1 : 0) || !generation || view.getUint32(16) !== data.byteLength - HEADER_SIZE) {
     throw new RelayError('protocol_error', 'Invalid message envelope');
   }
@@ -146,7 +148,8 @@ export type Message =
   | { type: 'cursor'; generation: number; width: number; height: number; hotX: number; hotY: number; pixels: Uint8ClampedArray }
   | { type: 'controlReady'; generation: number; width: number; height: number }
   | { type: 'inputResponse'; generation: number; sequence: number; status: number }
-  | { type: 'clipboard'; generation: number };
+  | { type: 'clipboard'; generation: number }
+  | { type: 'audio'; generation: number; sequence: number; timestamp: number; samples: number; channels: number; data: Uint8Array };
 
 /** Validates and decodes one server message; throws a protocol_error RelayError for anything malformed or client-bound. */
 export function parseMessage(bytes: Uint8Array | ArrayBuffer): Message {
@@ -179,7 +182,71 @@ export function parseMessage(bytes: Uint8Array | ArrayBuffer): Message {
     if (size || sequence) throw invalid('clipboard notice');
     return { type: 'clipboard', generation };
   }
+  if (type === MESSAGE_TYPES.audio) {
+    if (size < 13 || size > 12 + 1275 || !sequence) throw invalid('audio packet');
+    const timestamp = view.getBigUint64(0), samples = view.getUint16(8), channels = view.getUint8(10);
+    if (timestamp > BigInt(Number.MAX_SAFE_INTEGER) || !samples || samples > 5760 || channels < 1 || channels > 2 || view.getUint8(11)) {
+      throw invalid('audio packet');
+    }
+    return { type: 'audio', generation, sequence, timestamp: Number(timestamp), samples, channels, data: data.subarray(HEADER_SIZE + 12) };
+  }
   throw invalid('message type');
+}
+
+/** Recording limits for `GET /audio.wav?ms=N`. */
+export const MIN_RECORD_MS = 100;
+export const MAX_RECORD_MS = 30000;
+
+/** Levels of a recording. Levels are in dBFS, null for digital silence. */
+export interface AudioLevels {
+  durationMs: number;
+  sampleRate: number;
+  channels: number;
+  peakDbfs: number | null;
+  rmsDbfs: number | null;
+  /** Time, in 10 ms windows, whose level was above -50 dBFS: how long something was audible. */
+  activeMs: number;
+  /** True when no sample reached -60 dBFS. */
+  silent: boolean;
+}
+
+/** Reads a 16-bit PCM RIFF WAVE file, such as `/audio.wav` returns, and measures its levels. */
+export function wavLevels(bytes: Uint8Array): AudioLevels {
+  const invalid = () => new RelayError('protocol_error', 'Invalid WAVE data');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (bytes.byteLength < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw invalid();
+  let channels = 0, sampleRate = 0, bits = 0, data: DataView | null = null;
+  for (let at = 12; at + 8 <= bytes.byteLength;) {
+    const id = tag(at), size = view.getUint32(at + 4, true);
+    if (at + 8 + size > bytes.byteLength) throw invalid();
+    if (id === 'fmt ' && size >= 16) {
+      if (view.getUint16(at + 8, true) !== 1) throw invalid();
+      channels = view.getUint16(at + 10, true); sampleRate = view.getUint32(at + 12, true); bits = view.getUint16(at + 22, true);
+    } else if (id === 'data') data = new DataView(bytes.buffer, bytes.byteOffset + at + 8, size);
+    at += 8 + size + (size & 1);
+  }
+  if (!data || !channels || !sampleRate || bits !== 16) throw invalid();
+  const frames = Math.floor(data.byteLength / 2 / channels), window = Math.max(1, Math.round(sampleRate / 100));
+  let peak = 0, sum = 0, active = 0, windowSum = 0;
+  for (let i = 0; i < frames; i++) {
+    let frame = 0;
+    for (let c = 0; c < channels; c++) {
+      const v = data.getInt16((i * channels + c) * 2, true) / 32768;
+      peak = Math.max(peak, Math.abs(v)); frame += v * v;
+    }
+    sum += frame / channels; windowSum += frame / channels;
+    if ((i + 1) % window === 0 || i === frames - 1) {
+      if (Math.sqrt(windowSum / ((i % window) + 1)) > 10 ** (-50 / 20)) active++;
+      windowSum = 0;
+    }
+  }
+  const db = (v: number) => (v > 0 ? Math.round(20 * Math.log10(v) * 10) / 10 : null);
+  return {
+    durationMs: Math.round(frames * 1000 / sampleRate), sampleRate, channels,
+    peakDbfs: db(peak), rmsDbfs: frames ? db(Math.sqrt(sum / frames)) : null,
+    activeMs: active * 10, silent: peak < 10 ** (-60 / 20),
+  };
 }
 
 /** Returns the `avc1.PPCCLL` codec string from the SPS in an H.264 Annex B keyframe. */
@@ -195,8 +262,12 @@ export function h264Codec(bytes: Uint8Array): string {
   throw new RelayError('protocol_error', 'Keyframe is missing SPS');
 }
 
+type StreamQuery = '/stream?view=1' | '/stream?take=1' | '/stream?clipboard=1' | '/stream?take=1&clipboard=1';
+/** A socket path; `audio=1`, last, adds Opus audio messages to a `/stream` connection. */
+export type SocketPath = '/stream' | StreamQuery | '/stream?audio=1' | `${StreamQuery}&audio=1` | '/control';
+
 /** Returns the WebSocket URL and subprotocols for `/stream`, `/stream?view=1`, or `/control` on an engine origin. */
-export function socketTarget(origin: URL, path: '/stream' | '/stream?view=1' | '/stream?take=1' | '/stream?clipboard=1' | '/stream?take=1&clipboard=1' | '/control', token?: string): { url: URL; protocols: string[] } {
+export function socketTarget(origin: URL, path: SocketPath, token?: string): { url: URL; protocols: string[] } {
   const url = new URL(path, origin);
   url.protocol = origin.protocol === 'https:' ? 'wss:' : 'ws:';
   return { url, protocols: token ? [SUBPROTOCOL, `bearer.${token}`] : [SUBPROTOCOL] };

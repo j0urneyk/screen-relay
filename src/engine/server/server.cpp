@@ -16,6 +16,8 @@
 
 namespace relay {
 namespace {
+/// Audio a viewer may have queued, in 5 ms packets, before the oldest is dropped; it bounds how far audio can lag.
+constexpr size_t max_audio_pending = 60;
 using Clock = std::chrono::steady_clock;
 uint64_t nowUs() {
   return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
@@ -62,6 +64,15 @@ std::optional<FlowControl::TransportSample> streamTransportSample(lws* wsi, size
 }
 #endif
 }  // namespace
+namespace {
+/** Mean time per captured and per encoded frame since the session began. */
+std::string captureMetrics(const CaptureStats& stats) {
+  const auto mean = [](uint64_t ns, uint64_t count) { return std::to_string(count ? double(ns) / double(count) / 1e6 : 0.0); };
+  return ",\"capture_ms_mean\":" + mean(stats.capture_ns, stats.captures) + ",\"convert_ms_mean\":" + mean(stats.convert_ns, stats.encoded) +
+         ",\"encode_ms_mean\":" + mean(stats.encode_ns, stats.encoded) + ",\"frame_age_ms_mean\":" + mean(stats.age_ns, stats.aged) +
+         ",\"frames_captured\":" + std::to_string(stats.captures);
+}
+}  // namespace
 Server::Stream::Stream(Server& server) : capture([this, &server](EncodedFrame&& frame) {
   std::lock_guard<std::mutex> lock(mutex);
   if (!generation || frame.generation != generation) return false;
@@ -96,6 +107,8 @@ void Server::Stream::end() {
   buffered_stream_bytes = 0; stream_notsent_lowat = 0; flow_timer_due_us = 0;
   if (old) capture.endSession(old);
   clipboard_notices = clipboard_pending = false;
+  if (audio && audio_hub) audio_hub->unsubscribe();
+  audio = false; audio_pending.clear(); audio_dropped = 0;
   lastSequence = 0; width = height = 0; received.clear(); viewer = nullptr;
 }
 Server::Server(Config settings) : config(std::move(settings)) {
@@ -118,7 +131,7 @@ ConnectionPlan Server::planConnection(Socket socket, bool grant) {
   }
   return connectionPlan(socket, count, input_viewer != nullptr, control != nullptr, grantCount, grant, inputViewerHasGrant);
 }
-int Server::startStream(lws* wsi, Socket socket, const ConnectionPlan& plan, bool clipboardNotices) {
+int Server::startStream(lws* wsi, Socket socket, const ConnectionPlan& plan, bool clipboardNotices, bool listen) {
   auto slot = std::find_if(streams.begin(), streams.end(), [](const auto& stream) { return !stream || !stream->viewer; });
   if (slot != streams.end() && !*slot) {
     auto stream = std::make_unique<Stream>(*this);
@@ -143,11 +156,33 @@ int Server::startStream(lws* wsi, Socket socket, const ConnectionPlan& plan, boo
   auto& stream = **slot;
   stream.width = width; stream.height = height;
   stream.clipboard_notices = clipboardNotices;
+  if (listen && audio && audio->available()) {
+    stream.audio_hub = audio.get();
+    stream.audio = true;
+    audio->subscribe();
+  }
   stream.begin(wsi, ++nextGeneration);
   stream.updateFlow(config.proxy);
   return 0;
 }
 void Server::release() { if (input) input->releaseAll(); }
+void Server::distributeAudio() {
+  if (!audio || !audio->available()) return;
+  auto packets = audio->take();
+  unsigned bitrate = 0;
+  for (auto& stream : streams) {
+    if (!stream || !stream->viewer || !stream->audio) continue;
+    uint64_t target;
+    { std::lock_guard<std::mutex> lock(stream->mutex); target = stream->flow.target_bitrate; }
+    const unsigned wanted = audioBitrate(target);
+    bitrate = bitrate ? std::min(bitrate, wanted) : wanted;
+    if (!stream->lastSequence || packets.empty()) continue;
+    for (const auto& packet : packets) stream->audio_pending.push_back(packet);
+    while (stream->audio_pending.size() > max_audio_pending) { stream->audio_pending.pop_front(); ++stream->audio_dropped; }
+    lws_callback_on_writable(stream->viewer);
+  }
+  if (bitrate) audio->setBitrate(bitrate);
+}
 void Server::endStream(lws* wsi) {
   for (auto slot = streams.begin(); slot != streams.end(); ++slot) {
     if (!*slot || (*slot)->viewer != wsi) continue;
@@ -286,7 +321,8 @@ std::string Server::Stream::metrics() {
       ",\"max_frame_bytes\":" + std::to_string(FlowControl::max_bytes) +
       ",\"admission_age_ms\":" + std::to_string(flow.admissionAgeUs() / 1000.0) +
       ",\"no_ack_timeout_ms\":" + std::to_string(FlowControl::timeout_us / 1000) +
-      ",\"max_frame_age_ms\":" + std::to_string(FlowControl::timeout_us / 1000);
+      ",\"max_frame_age_ms\":" + std::to_string(FlowControl::timeout_us / 1000) +
+      ",\"audio_viewer_dropped\":" + std::to_string(audio_dropped) + captureMetrics(capture.stats());
 }
 int Server::writeControl(lws* wsi) {
   if (!control_ready && (replies.empty() || !replies.front()->ready.load(std::memory_order_acquire))) return 0;
@@ -346,6 +382,16 @@ void Server::forgetInput(lws* wsi) {
 int Server::Stream::write(bool proxy) {
   auto* wsi = viewer;
   updateFlow(proxy);
+  if (lastSequence && !audio_pending.empty() && !lws_partial_buffered(wsi)) {
+    { std::lock_guard<std::mutex> lock(mutex); if (failed) return -1; }
+    std::vector<uint8_t> wire;
+    if (!audioMessage(wire, LWS_PRE, generation, audio_pending.front())) return -1;
+    audio_pending.pop_front();
+    const size_t size = wire.size() - LWS_PRE;
+    if (lws_write(wsi, wire.data() + LWS_PRE, size, LWS_WRITE_BINARY) != int(size)) return -1;
+    lws_callback_on_writable(wsi);
+    return 0;
+  }
   std::optional<EncodedFrame> frame;
   std::optional<CursorImage> cursor;
   const bool send_notice = lastSequence && clipboard_pending;
@@ -466,12 +512,18 @@ int clipboardWrite(lws* wsi, HttpResponse* response, Server* s) {
   if (!s->clipboard.submit(wsi, std::move(text))) return errorResponse(wsi, response, HTTP_STATUS_SERVICE_UNAVAILABLE, "clipboard_busy");
   return 0;
 }
+/** The steady clock that stamps frames and audio, read with the wall clock, so a client on the same machine can line them up. */
+std::string clockMetrics() {
+  const auto steady = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+  const auto epoch = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  return ",\"clock_steady_us\":" + std::to_string(steady) + ",\"clock_epoch_us\":" + std::to_string(epoch);
+}
 int metricsResponse(lws* wsi, HttpResponse* response, Server* server) {
   if (!response) return -1;
   std::string json;
   const bool available = cgroupMetrics(json);
   if (!available) json = "{\"resources_available\":false,\"usage_usec\":null,\"memory_current\":null,\"inactive_file\":null}";
-  json.pop_back(); json += server->metrics() + "}";
+  json.pop_back(); json += server->metrics() + (server->audio ? server->audio->metrics() : std::string()) + clockMetrics() + "}";
   if (json.size() > sizeof(response->body)) return -1;
   std::memcpy(response->body, json.data(), json.size());
   response->length = json.size();
@@ -577,6 +629,31 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
         s->expireGrants();
         return jsonResponse(wsi, response, HTTP_STATUS_OK, "{\"revoked\":true}");
       }
+      if (path == "/audio.wav") {
+        if (!response) return -1;
+        if (lws_hdr_total_length(wsi, WSI_TOKEN_GET_URI) <= 0) {
+          return errorResponse(wsi, response, HTTP_STATUS_METHOD_NOT_ALLOWED, "method_not_allowed");
+        }
+        if (!localRequest(s->config, wsi)) return errorResponse(wsi, response, HTTP_STATUS_FORBIDDEN, "forbidden");
+        if (!authenticated(s->config, wsi)) return errorResponse(wsi, response, HTTP_STATUS_UNAUTHORIZED, "unauthorized");
+        uint64_t ms = 3000;
+        char arg[64] = {};
+        for (int index = 0; lws_hdr_fragment_length(wsi, WSI_TOKEN_HTTP_URI_ARGS, index) > 0; ++index) {
+          const int length = lws_hdr_copy_fragment(wsi, arg, sizeof(arg), WSI_TOKEN_HTTP_URI_ARGS, index);
+          const std::string pair(arg, size_t(std::max(length, 0)));
+          if (length < 0 || index || pair.rfind("ms=", 0) != 0 || !unsignedNumber(pair.substr(3), ms) ||
+              ms < 100 || ms > max_audio_record_ms) {
+            return errorResponse(wsi, response, HTTP_STATUS_BAD_REQUEST, "invalid_duration");
+          }
+        }
+        if (s->audio_client) return errorResponse(wsi, response, HTTP_STATUS_SERVICE_UNAVAILABLE, "busy");
+        const auto started = s->audio ? s->audio->record(unsigned(ms)) : AudioHub::Record::unavailable;
+        if (started == AudioHub::Record::unavailable) return errorResponse(wsi, response, HTTP_STATUS_SERVICE_UNAVAILABLE, "audio_unavailable");
+        if (started == AudioHub::Record::busy) return errorResponse(wsi, response, HTTP_STATUS_SERVICE_UNAVAILABLE, "busy");
+        s->audio_client = wsi; response->image_headers = false; response->offset = 0;
+        s->audio_deadline_us = nowUs() + ms * 1000 + 15000000;
+        lws_set_timer_usecs(wsi, 100000); return 0;
+      }
       if (path == "/metrics" || path == "/capabilities" || path == "/screenshot.png") {
         if (lws_hdr_total_length(wsi, WSI_TOKEN_GET_URI) <= 0) {
           return errorResponse(wsi, response, HTTP_STATUS_METHOD_NOT_ALLOWED, "method_not_allowed");
@@ -600,7 +677,8 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
             (backend == "wayland" ? "true" : "false") +
             ",\"max_input_pending\":32,\"cursor\":" + (s->streams[0]->capture.stats().cursor_supported ? "true" : "false") +
             ",\"input_endpoint\":\"/input\",\"max_input_batch\":" + std::to_string(max_input_batch) +
-            ",\"audio\":false,\"clipboard\":" + (s->clipboard.available() ? "true" : "false") +
+            ",\"audio\":" + (s->audio && s->audio->available() ? "true" : "false") +
+            ",\"audio_endpoint\":\"/audio.wav\",\"clipboard\":" + (s->clipboard.available() ? "true" : "false") +
             ",\"clipboard_endpoint\":\"/clipboard\",\"max_clipboard_bytes\":" + std::to_string(max_clipboard_bytes) +
             ",\"resize\":false,\"ime\":false}";
         return jsonResponse(wsi, response, HTTP_STATUS_OK, json);
@@ -643,7 +721,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
         closeScreenshot(s, wsi, response); return completeResponse(wsi, response);
       }
       if (!response->length) return 0;
-      unsigned char buffer[LWS_PRE+2048];
+      unsigned char buffer[LWS_PRE+4096];
       std::memcpy(buffer+LWS_PRE, response->body, response->length);
       const size_t count = response->length;
       response->length = 0;
@@ -670,6 +748,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
     case LWS_CALLBACK_CLOSED_HTTP: {
       auto* response = static_cast<HttpResponse*>(user);
       closeScreenshot(s, wsi, response); s->forgetInput(wsi); s->clipboard.forget(wsi);
+      if (s->audio_client == wsi) { s->audio->cancelRecord(); s->audio_client = nullptr; lws_set_timer_usecs(wsi, LWS_SET_TIMER_USEC_CANCEL); }
       if (response) { delete response->upload; response->upload = nullptr; }
       return 0;
     }
@@ -697,7 +776,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
         response->grant_id = grant->id;
       }
       if (!s->planConnection(parsed.socket, response->grant_id != 0).open && parsed.socket != Socket::control) return 1;
-      response->socket = parsed.socket; response->clipboard = parsed.clipboard;
+      response->socket = parsed.socket; response->clipboard = parsed.clipboard; response->audio = parsed.audio;
       return 0;
     }
     case LWS_CALLBACK_ESTABLISHED: {
@@ -725,7 +804,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
         s->control_ready = true; lws_callback_on_writable(wsi);
         return 0;
       }
-      return s->startStream(wsi, socket, plan, response->clipboard);
+      return s->startStream(wsi, socket, plan, response->clipboard, response->audio);
     }
     case LWS_CALLBACK_RECEIVE: {
       if (s->closing.count(wsi)) return 0;
@@ -760,6 +839,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
           stream->clipboard_pending = true;
         }
       }
+      s->distributeAudio();
       for (const auto& stream : s->streams) if (stream && stream->viewer) {
         stream->updateFlow(s->config.proxy);
         lws_callback_on_writable(stream->viewer);
@@ -802,6 +882,28 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
     case LWS_CALLBACK_TIMER:
       if (s->closing.erase(wsi)) return -1;
       if (s->screenshot_client == wsi) { closeScreenshot(s, wsi, static_cast<HttpResponse*>(user)); return -1; }
+      if (s->audio_client == wsi) {
+        auto* response = static_cast<HttpResponse*>(user);
+        const uint64_t now = nowUs();
+        if (!response) { s->audio->cancelRecord(); s->audio_client = nullptr; return -1; }
+        if (!s->audio->recordReady(now) && now < s->audio_deadline_us) { lws_set_timer_usecs(wsi, 100000); return 0; }
+        std::string error;
+        auto body = s->audio->recordReady(now) ? s->audio->finishRecord(error) : std::vector<uint8_t>();
+        if (body.empty()) {
+          if (error.empty()) { s->audio->cancelRecord(); error = "Audio capture did not start in time"; }
+          std::cerr << "Audio recording failed: " << error << '\n';
+          const std::string json = "{\"error\":\"audio_unavailable\"}";
+          body.assign(json.begin(), json.end());
+        }
+        s->audio_client = nullptr;
+        const bool ok = body.size() > 4 && !std::memcmp(body.data(), "RIFF", 4);
+        response->image_status = ok ? HTTP_STATUS_OK : HTTP_STATUS_SERVICE_UNAVAILABLE;
+        response->image_type = ok ? "audio/wav" : "application/json";
+        response->image = new std::vector<uint8_t>(std::move(body));
+        response->image_headers = false; response->offset = 0;
+        lws_callback_on_writable(wsi);
+        return 0;
+      }
       if (auto* stream = s->streamFor(wsi)) {
         stream->flow_timer_due_us = 0;
         if (stream->timedOut()) {

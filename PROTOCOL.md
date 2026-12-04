@@ -40,6 +40,7 @@ The server processes records in order and stops at the first record rejected dur
 | `/stream?take=1` | Works like `/stream`, and takes input from the current owner. |
 | `/stream?clipboard=1` | Works like `/stream` and also receives a clipboard notice when the desktop clipboard changes. |
 | `/stream?take=1&clipboard=1` | Works like `/stream?take=1` and also receives clipboard notices. The bundled viewer uses it when it takes control. |
+| Any `/stream` target above with `audio=1` as its last parameter | Works like that target and also receives audio messages, such as `/stream?audio=1` or `/stream?view=1&audio=1`. The engine ignores `audio=1` when it can't capture audio. A grant may open it. |
 | `/control` | Receives a control-ready message, then sends input and receives one response per request. Up to 32 replies can be queued. |
 | All | Use the `nsl1` subprotocol and binary messages. One WebSocket message contains one protocol message. A `/stream` connection without `?view=1`, or a `/control` connection, owns input and blocks `POST /input`. |
 
@@ -71,7 +72,7 @@ A single-connection grant opens one WebSocket. That connection stays open until 
 | `watch` | `/stream?view=1` |
 | `control` | `/stream`, `/stream?take=1`, `/stream?view=1`, and `/control` |
 
-A grant never opens a URL with `clipboard=1`, and it does not authorize HTTP requests, so `/clipboard`, `/input`, `/screenshot.png`, `/capabilities`, `/metrics`, and `/grants` still need the session token. Grant connections share up to three browser slots. One of the four browser slots is reserved for a connection that uses the session token.
+A grant never opens a URL with `clipboard=1`, and it does not authorize HTTP requests, so `/clipboard`, `/input`, `/screenshot.png`, `/audio.wav`, `/capabilities`, `/metrics`, and `/grants` still need the session token. Grant connections share up to three browser slots. One of the four browser slots is reserved for a connection that uses the session token.
 
 A grant can open connections until it ends. It ends when its lifetime runs out, or when you send `DELETE /grants/ID` with the session token, which returns 200. The engine then closes the connections opened with that grant and refuses new ones. Connections opened with the session token or another grant stay open. The engine keeps at most 32 active grants in memory. A request to create a grant returns HTTP 503 `grant_limit` when that limit is reached, HTTP 400 `invalid_ttl` when the requested lifetime is outside 1 to 3600 whole seconds, HTTP 400 `invalid_connections` when `connections` is anything but `1` or appears twice, or HTTP 400 `invalid_query` when a query parameter is 64 characters or longer. If two handshakes with an unused single-connection grant arrive at once, the one that opens second is closed with code `1008` and reason `grant used`. Stopping the session ends them all. A live connection closed because its grant ended receives WebSocket close code `1008` with reason `grant ended`.
 
@@ -100,6 +101,7 @@ Every message starts with this 20-byte header.
 | 5 | Server to `/control` | One status byte: 0 accepted, 1 invalid, 2 unsupported. Sequence echoes the request ID. A status of 0 does not report a later backend failure. |
 | 6 | Server to `/stream` | Width, height, hotspot X, and hotspot Y (2 bytes each), followed by straight-alpha RGBA pixels row by row. Sequence is zero. No ACK is needed. |
 | 7 | Server to a `/stream` opened with `clipboard=1` | Clipboard notice: a desktop application changed the clipboard. Changes made through `POST /clipboard` do not send a notice. Empty payload, sequence zero, no ACK. Read the text with `GET /clipboard`. |
+| 8 | Server to a `/stream` opened with `audio=1` | One 5 ms Opus packet of desktop audio: capture time in microseconds (8 bytes), samples per channel (2 bytes, 240), channels (1 byte, 2), a reserved zero byte, and the packet (1 to 1275 bytes). Sequence increases by one per packet the engine encodes; a gap means the engine dropped packets for this viewer. No ACK. |
 
 | Rule | Detail |
 | --- | --- |
@@ -110,3 +112,4 @@ Every message starts with this 20-byte header.
 | Cursor | At most 256 by 256 pixels, with the hotspot inside the image. Eight zero bytes restore the local arrow; a transparent image hides the cursor. The cursor does not follow pointer jumps made by the desktop. |
 | Disconnect | Held input is released. Reconnecting does not replay requests. |
 | Clipboard | Only a `/stream` opened with `clipboard=1` receives type 7, so a client that rejects unknown types keeps working. Several changes close together can arrive as one notice, and one change can arrive as more than one. |
+| Audio | Only a `/stream` opened with `audio=1` receives type 8, and only after its first frame. Packets are 48 kHz stereo Opus, decodable without a codec description. The capture time uses the same clock as frame capture times and marks when the desktop played the first sample, so a client can line sound up with the picture. Audio is not flow controlled: the engine sends it ahead of queued video and drops a viewer's oldest packets when more than 300 ms wait. The engine captures audio only while a viewer listens or a recording runs, and stops two seconds after the last one ends. |

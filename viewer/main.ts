@@ -1,7 +1,9 @@
 import {
   CLOSE_TAKEN, HID_KEYS, MAX_BYTES_IN_FLIGHT, encodeAck, encodeInput, h264Codec, isLoopback, parseMessage, socketTarget, validToken,
   type InputEvent, type Message,
+  type SocketPath,
 } from '../src/protocol/index.js';
+import { AudioPlayer, type VideoTiming } from './audio.js';
 
 const keys = HID_KEYS;
 const canvas = document.querySelector('#screen') as HTMLCanvasElement,
@@ -64,6 +66,24 @@ const HOLD_DECAY = 0.05;
 const CLOCK_JUMP_MS = 500;
 type Sample = { time: number; offset: number; late: number };
 let samples: Sample[] = [], lows: Sample[] = [], holdMs = 0;
+/** Video timing that audio follows: when frames reach the screen relative to capture time + base, smoothed. */
+let videoBase = 0, videoLagMs = 0, lastFrameArrival = -Infinity;
+/** Time from a canvas draw until the picture is on the display: about one refresh at 60 Hz. */
+const DISPLAY_MS = 16;
+const videoTiming = (): VideoTiming => lastFrameArrival > -Infinity ? { base: videoBase, lagMs: videoLagMs + DISPLAY_MS, lastArrival: lastFrameArrival } : null;
+/** Extra time frames wait so the picture stays with the sound; it moves toward the audio player's target gradually. */
+let syncHoldMs = 0, syncUpdated = 0;
+/** How fast the sync hold may grow and shrink, in ms per ms: video plays at 90% speed while it grows. */
+const SYNC_GROW = 0.1, SYNC_SHRINK = 0.25;
+function updateSyncHold(now: number) {
+  const target = audio.syncTargetMs(now), elapsed = syncUpdated ? Math.min(100, now - syncUpdated) : 0;
+  syncUpdated = now;
+  syncHoldMs = target > syncHoldMs ? Math.min(target, syncHoldMs + elapsed * SYNC_GROW) : Math.max(target, syncHoldMs - elapsed * SYNC_SHRINK);
+  audio.stats.syncHoldMs = syncHoldMs;
+}
+const audio = new AudioPlayer(videoTiming);
+(window as any).relayAudio = audio;
+let soundOn = AudioPlayer.supported() && stored('relay.sound') !== '0', audioAvailable: boolean | null = null;
 let buttons = 0, modifiers = 0, x = 0, y = 0, viewOnly = access === 'watch', capsLock = false,
   metaAsCtrl = stored('relay.metaCtrl') === null ? macos() : stored('relay.metaCtrl') === '1';
 const pending = new Map(), decoded: any[] = [], held = new Set<number>(), latched = new Map<number, Element>();
@@ -392,6 +412,9 @@ function reset() {
   backlogSince = null;
   lastCatchUp = -Infinity;
   samples = []; lows = []; holdMs = stats.holdMs = 0;
+  lastFrameArrival = -Infinity;
+  syncHoldMs = 0; syncUpdated = 0;
+  audio.reset();
   pending.clear();
   for (const item of decoded) item.frame.close();
   decoded.length = 0;
@@ -447,7 +470,7 @@ function observeArrival(timestamp: number, arrivedMs: number): number {
 }
 /** A frame is due once its capture time on the clock it arrived under, plus the current hold, has passed; 1e-6 ms absorbs float rounding. */
 function isDue(item: any, now: number): boolean {
-  return item.timestamp / 1000 + item.base + holdMs <= now + 1e-6;
+  return item.timestamp / 1000 + item.base + holdMs + syncHoldMs <= now + 1e-6;
 }
 function dueCount(now: number): number {
   let count = 0;
@@ -482,6 +505,10 @@ function draw(item: any): boolean {
   }
   item.frame.close();
   stats.drawn++;
+  const lag = performance.now() - item.timestamp / 1000 - item.base - syncHoldMs;
+  videoLagMs = stats.drawn > 1 && Math.abs(lag - videoLagMs) < 500 ? videoLagMs * 0.9 + lag * 0.1 : lag;
+  videoBase = item.base; lastFrameArrival = item.arrived;
+  (window as any).relayTrace?.push(['video', item.timestamp / 1000, item.arrived, item.decodedAt, performance.now(), holdMs, syncHoldMs, item.base]);
   const wasReady = ready;
   ready = true;
   if (!wasReady) renderCursor();
@@ -504,7 +531,7 @@ function presenterPhase(due: number, draws: number, backlogMs: number, sinceCatc
 function trimDecoded(now: number, draws = 0): boolean {
   let due = dueCount(now);
   const phase = presenterPhase(
-    due, draws, now - (backlogSince ?? now), now - lastCatchUp, decoded.length ? now - decoded[0].arrived - holdMs : 0,
+    due, draws, now - (backlogSince ?? now), now - lastCatchUp, decoded.length ? now - decoded[0].arrived - holdMs - syncHoldMs : 0,
   );
   if (phase === 'idle') {
     backlogSince = null;
@@ -535,6 +562,7 @@ function present() {
   frameHandle = 0;
   drawnThisFrame = false;
   const now = performance.now();
+  updateSyncHold(now);
   if (!trimDecoded(now, 1)) return;
   let drew = false;
   if (decoded.length && isDue(decoded[0], now)) {
@@ -561,9 +589,13 @@ function connect() {
     return;
   }
   const sync = access === 'owner';
-  const path = viewOnly ? '/stream?view=1'
+  const base = viewOnly ? '/stream?view=1'
     : takeRequested ? (sync ? '/stream?take=1&clipboard=1' : '/stream?take=1')
     : sync ? '/stream?clipboard=1' : '/stream';
+  const listen = soundOn && audioAvailable !== false;
+  const path = (listen ? (base === '/stream' ? '/stream?audio=1' : `${base}&audio=1`) : base) as SocketPath;
+  if (listen) void audio.start(); else audio.stop();
+  applySound();
   takeRequested = false;
   const target = socketTarget(new URL(`${location.protocol}//${location.host}`), path, accessToken);
   socket = new WebSocket(target.url, target.protocols);
@@ -588,6 +620,11 @@ function connect() {
       const message = parseMessage(e.data);
       if (message.type === 'cursor') { receiveCursor(message); return; }
       if (message.type === 'clipboard') { remoteClipboardChanged(message.generation); return; }
+      if (message.type === 'audio') {
+        if (!generation || message.generation !== generation) throw new Error('Invalid audio envelope');
+        audio.receive(message, performance.now());
+        return;
+      }
       if (message.type !== 'frame') throw new Error('Invalid frame header');
       const { generation: gen, sequence: seq, keyframe, width, height, timestamp, data } = message;
       if (generation && gen < generation) throw new Error('Stale generation');
@@ -633,6 +670,7 @@ function connect() {
               stats.pendingBytes -= item.bytes;
               stats.outstanding = pending.size;
               item.frame = frame;
+              item.decodedAt = performance.now();
               if (!presentDecoded(item)) return;
               watchPending(current);
             } catch (error: any) {
@@ -804,7 +842,11 @@ const METRICS_UNAVAILABLE = 'Cgroup CPU (one core): unavailable · Cgroup RAM: u
 let hudTimer: any, metricsRequest: AbortController | null, configuredFps = 0;
 function hudText(fps: number, mbps: number, metrics: string) {
   const stream = `Stream ${canvas.width}x${canvas.height}${configuredFps ? ` @ ${configuredFps} fps` : ''}`;
-  return `${stream} · Drawn FPS: ${fps.toFixed(1)} · Stream Mbps: ${mbps.toFixed(2)} · ${metrics}`;
+  const a = audio.stats;
+  const sound = a.state === 'off' ? '' : a.state === 'playing'
+    ? ` · Audio: delay ${a.delayMs.toFixed(0)} ms, buffer ${a.bufferedMs.toFixed(0)} ms, rate ${((a.rate - 1) * 100).toFixed(2)}%, underruns ${a.underruns}`
+    : ` · Audio: ${a.state}`;
+  return `${stream} · Drawn FPS: ${fps.toFixed(1)} · Stream Mbps: ${mbps.toFixed(2)}${sound} · ${metrics}`;
 }
 function loadCapabilities() {
   if (access !== 'owner') return;
@@ -813,7 +855,11 @@ function loadCapabilities() {
     .then((data) => {
       if (Number.isFinite(data?.fps) && data.fps > 0) configuredFps = data.fps;
       clipboardAvailable = data?.clipboard === true;
+      const hadAudio = audioAvailable;
+      audioAvailable = data?.audio === true;
       applyControl();
+      applySound();
+      if (!audioAvailable && hadAudio !== false) audio.stop();
     })
     .catch(() => {});
 }
@@ -989,6 +1035,18 @@ function applyControl() {
   clipboard.hidden = viewOnly || !clipboardAvailable || !navigator.clipboard;
   if (clipboard.hidden && !panels.clipboard.hidden) showPanel(null);
 }
+function applySound() {
+  const button = actions.querySelector('[data-action="sound"]') as HTMLElement | null;
+  if (!button) return;
+  button.hidden = !AudioPlayer.supported() || audioAvailable === false;
+  const blocked = soundOn && audio.stats.state === 'blocked';
+  const label = !soundOn ? 'Turn sound on' : blocked ? 'Sound is on: click the desktop to start it' : 'Turn sound off';
+  button.setAttribute('aria-pressed', String(soundOn));
+  button.setAttribute('aria-label', label);
+  button.setAttribute('title', label);
+  button.classList.toggle('blocked', blocked);
+}
+setInterval(applySound, 1000);
 function setViewOnly(next: boolean) {
   if (reconnectMode === 'grant-ended' || viewOnly === next || (access === 'watch' && !next)) return;
   release();
@@ -1023,6 +1081,12 @@ const toolbarActions: Record<string, (button: Element) => void> = {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }, 'image/png'),
   control: () => setViewOnly(!viewOnly),
+  sound: () => {
+    soundOn = !soundOn;
+    store('relay.sound', soundOn ? '1' : '0');
+    if (soundOn) void audio.start();
+    connect();
+  },
   stats: (button) => {
     const panel = document.querySelector('#stats')!;
     panel.hidden = !panel.hidden;
