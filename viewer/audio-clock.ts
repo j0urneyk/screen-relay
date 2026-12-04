@@ -15,7 +15,7 @@ const JITTER_WINDOW_MS = 3000;
 /** Share of recent packets that must arrive before they are due, for the jitter shown in statistics. */
 const JITTER_QUANTILE = 0.99;
 /** Margin over the measured jitter: one packet, plus decode and worklet scheduling. */
-const SAFETY_MS = 7;
+const SAFETY_MS = 4;
 /** Share of the covered lateness added as margin, so long stalls, which vary more, get more room. */
 const PEAK_MARGIN = 0.1;
 const MIN_DELAY_MS = 5;
@@ -27,6 +27,8 @@ const MAX_DELAY_MS = 400;
  * playout buffer's speed-up (0.5%), so playback can follow a shrinking delay without skipping.
  */
 const DELAY_DECAY = 0.005;
+/** Decay while the sound is quiet, when the playout buffer can skip ahead without being heard. */
+const QUIET_DECAY = 0.05;
 /**
  * Seconds of per-second peak lateness kept. The delay covers the largest peak outside the worst second and its
  * neighbors: lateness that recurs is covered, a single stall such as a garbage collection is not.
@@ -53,8 +55,11 @@ export class AudioClock {
     this.samples = []; this.lows = []; this.peaks = []; this.base = 0; this.jitterMs = 0; this.peakMs = 0; this.delayMs = 0; this.last = 0;
   }
 
-  /** Records a packet captured at captureMs (engine clock) that arrived at arrivedMs (viewer clock). */
-  observe(captureMs: number, arrivedMs: number): void {
+  /**
+   * Records a packet captured at captureMs (engine clock) that arrived at arrivedMs (viewer clock). With settling
+   * true, the packet sets the clock base but its lateness doesn't count, as while the audio graph starts.
+   */
+  observe(captureMs: number, arrivedMs: number, settling = false): void {
     const offset = arrivedMs - captureMs, previous = this.samples.at(-1);
     if (previous && Math.abs(offset - previous.offset) > CLOCK_JUMP_MS) this.reset();
     const sample = { time: arrivedMs, offset };
@@ -72,6 +77,7 @@ export class AudioClock {
     }
     late.sort((a, b) => a - b);
     this.jitterMs = late[Math.floor(JITTER_QUANTILE * (late.length - 1))];
+    if (settling) return;
     const second = Math.floor(arrivedMs / 1000), lateness = offset - this.base, peak = this.peaks.at(-1);
     if (peak && peak[0] === second) peak[1] = Math.max(peak[1], lateness);
     else this.peaks.push([second, lateness]);
@@ -87,13 +93,13 @@ export class AudioClock {
    * after capture + base video frames reach the screen, or null when video isn't moving. outputMs is the time from
    * rendering a sample to hearing it: samples must be in the buffer that much before they are heard.
    */
-  update(nowMs: number, videoLagMs: number | null, outputMs = 0): number {
+  update(nowMs: number, videoLagMs: number | null, outputMs = 0, quiet = false): number {
     const need = Math.min(MAX_DELAY_MS + outputMs,
       Math.max(MIN_DELAY_MS, this.peakMs + Math.max(SAFETY_MS, this.peakMs * PEAK_MARGIN) + outputMs, videoLagMs ?? 0));
     if (!this.last) this.delayMs = INITIAL_DELAY_MS + outputMs;
     const elapsed = this.last ? nowMs - this.last : 0;
     this.last = nowMs;
-    this.delayMs = need >= this.delayMs ? need : Math.max(need, this.delayMs - elapsed * DELAY_DECAY);
+    this.delayMs = need >= this.delayMs ? need : Math.max(need, this.delayMs - elapsed * (quiet ? QUIET_DECAY : DELAY_DECAY));
     return this.delayMs;
   }
 }

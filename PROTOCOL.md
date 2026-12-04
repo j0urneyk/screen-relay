@@ -101,7 +101,7 @@ Every message starts with this 20-byte header.
 | 5 | Server to `/control` | One status byte: 0 accepted, 1 invalid, 2 unsupported. Sequence echoes the request ID. A status of 0 does not report a later backend failure. |
 | 6 | Server to `/stream` | Width, height, hotspot X, and hotspot Y (2 bytes each), followed by straight-alpha RGBA pixels row by row. Sequence is zero. No ACK is needed. |
 | 7 | Server to a `/stream` opened with `clipboard=1` | Clipboard notice: a desktop application changed the clipboard. Changes made through `POST /clipboard` do not send a notice. Empty payload, sequence zero, no ACK. Read the text with `GET /clipboard`. |
-| 8 | Server to a `/stream` opened with `audio=1` | One 10 ms Opus packet of desktop audio: capture time in microseconds (8 bytes), samples per channel (2 bytes, 480), channels (1 byte, 2), a reserved zero byte, and the packet (1 to 1275 bytes). Sequence increases by one per packet the engine encodes; a gap means the engine dropped packets for this viewer. No ACK. |
+| 8 | Server to a `/stream` opened with `audio=1` | One 5 ms Opus packet of desktop audio: capture time in microseconds (8 bytes), samples per channel (2 bytes, 240), channels (1 byte, 2), a reserved zero byte, and the packet (1 to 1275 bytes). Sequence increases by one per packet the engine encodes; a gap means the engine dropped packets for this viewer. No ACK. |
 
 | Rule | Detail |
 | --- | --- |

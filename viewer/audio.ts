@@ -9,9 +9,13 @@ type AudioMessage = Extract<Message, { type: 'audio' }>;
 export type VideoTiming = { base: number; lagMs: number; lastArrival: number } | null;
 
 /** Sound may trail the picture by this much. EBU R37 allows 60 ms of lag and 40 ms of lead; lag is the less noticeable side. */
-const SYNC_TOLERANCE_MS = 40;
+const SYNC_TOLERANCE_MS = 30;
 /** Longest the picture waits for sound. */
 export const MAX_SYNC_HOLD_MS = 150;
+/** Lateness in the first second of playback, while the audio graph starts, doesn't set the delay. */
+const SETTLE_MS = 1000;
+/** Sound quiet for this long lets the delay shrink quickly. */
+const QUIET_MS = 300;
 /** A decoded peak above this is sound someone can hear. */
 const AUDIBLE = 0.003;
 /** How long after the last audible sound the picture keeps waiting for it. */
@@ -68,6 +72,7 @@ export class AudioPlayer {
     onsets: [] as number[], syncHoldMs: 0, audible: false, lastArrivalMs: 0, underrunTimes: [] as number[],
   };
   private lastAudible = -Infinity;
+  private runningSince = Infinity;
   private arrivals = new Map<number, number>();
   private context: AudioContext | null = null;
   private node: AudioWorkletNode | null = null;
@@ -127,6 +132,7 @@ export class AudioPlayer {
   /** Drops buffered audio when the stream restarts, such as after a reconnect. */
   reset() {
     this.clock.reset();
+    if (this.stats.state === 'playing') this.runningSince = performance.now();
     this.lastSequence = 0;
     this.node?.port.postMessage({ type: 'reset' });
     if (this.decoder && this.decoder.state === 'configured') {
@@ -177,7 +183,7 @@ export class AudioPlayer {
           else right.set(left);
           this.stats.decoded++;
           const decodedAt = performance.now();
-          this.clock.observe(data.timestamp / 1000, decodedAt);
+          this.clock.observe(data.timestamp / 1000, decodedAt, decodedAt - this.runningSince < SETTLE_MS);
           (window as any).relayTrace?.push(['audio', data.timestamp / 1000, this.arrivals.get(data.timestamp) ?? decodedAt, decodedAt,
             data.timestamp / 1000 + this.clock.base + this.clock.delayMs]);
           this.arrivals.delete(data.timestamp);
@@ -204,7 +210,9 @@ export class AudioPlayer {
 
   private syncState() {
     if (!this.context || this.stats.state === 'error') return;
-    this.stats.state = this.context.state === 'running' ? 'playing' : 'blocked';
+    const running = this.context.state === 'running';
+    if (running && this.stats.state !== 'playing') this.runningSince = performance.now();
+    this.stats.state = running ? 'playing' : 'blocked';
   }
 
   /** Recomputes when each captured sample should be heard, and tells the worklet on its own clock. */
@@ -218,7 +226,7 @@ export class AudioPlayer {
     if (!stamp.contextTime || !stamp.performanceTime) return;
     const heardOffset = stamp.performanceTime - stamp.contextTime * 1000;
     const outputMs = Math.max(0, context.currentTime * 1000 + heardOffset - now);
-    const delay = this.clock.update(now, videoLagMs, outputMs);
+    const delay = this.clock.update(now, videoLagMs, outputMs, now - this.lastAudible > QUIET_MS);
     node.port.postMessage({ type: 'offset', offsetMs: this.clock.base + delay - heardOffset });
     Object.assign(this.stats, {
       delayMs: delay, jitterMs: this.clock.jitterMs, videoLagMs,

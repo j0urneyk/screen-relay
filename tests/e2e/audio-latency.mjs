@@ -22,7 +22,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const { values: options } = parseArgs({ options: {
   events: { type: 'string', default: '20' }, port: { type: 'string', default: '18085' },
   json: { type: 'string' }, chrome: { type: 'string' }, engine: { type: 'string' },
-  diagnose: { type: 'boolean', default: false },
+  diagnose: { type: 'boolean', default: false }, fps: { type: 'string', default: '60' },
 } });
 const events = Number(options.events), port = Number(options.port);
 const chrome = options.chrome ?? [
@@ -113,7 +113,7 @@ window.center = () => ({ x: (screenX + innerWidth / 2) / screen.width, y: (scree
 </script>`);
 
 console.error(`Starting the engine on 127.0.0.1:${port}`);
-const engine = spawn(engineBin, ['--port', String(port), '--viewer-dir', join(root, 'dist/viewer')], { stdio: ['ignore', 'ignore', 'pipe'] });
+const engine = spawn(engineBin, ['--port', String(port), '--fps', options.fps, '--viewer-dir', join(root, 'dist/viewer')], { stdio: ['ignore', 'ignore', 'pipe'] });
 children.push(engine);
 let engineLog = '';
 engine.stderr.on('data', (chunk) => { engineLog += chunk; });
