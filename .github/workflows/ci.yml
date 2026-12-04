@@ -116,14 +116,14 @@ jobs:
         shell: bash
         run: |
           powershell -NoProfile -Command "Install-PackageProvider NuGet -Force -Scope CurrentUser | Out-Null; Install-Module AudioDeviceCmdlets -Force -Scope CurrentUser; Get-AudioDevice -List | Format-Table -AutoSize Index, Default, Type, Name; 'volume before: ' + (Get-AudioDevice -PlaybackVolume) + ' muted: ' + (Get-AudioDevice -PlaybackMute); Set-AudioDevice -PlaybackMute 0 | Out-Null; Set-AudioDevice -PlaybackVolume 100 | Out-Null; 'volume after: ' + (Get-AudioDevice -PlaybackVolume) + ' muted: ' + (Get-AudioDevice -PlaybackMute)"
-          node tests/e2e/tone.mjs write tone.wav 1000 6 0.3
-          screen-relay run -- 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -NoProfile -Command "try { (New-Object Media.SoundPlayer '$(cygpath -w "$PWD/tone.wav")').PlaySync(); 'tone played' } catch { 'tone failed: ' + \$_ }"
+          python -m pip install --quiet soundcard numpy
+          python tests/e2e/windows-audio-probe.py 6 &
+          probe=$!
           sleep 2
           screen-relay listen audio.wav --duration 3000 --json
+          wait "$probe"
           token=$(screen-relay status --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).session.tokenFile||''))")
           curl -fsS -H "Authorization: Bearer $(cat "$token")" http://127.0.0.1:8080/metrics | tr ',' '\n' | grep -E 'audio_(input|error)' || true
-          sleep 3
-          screen-relay logs apps || true
           node tests/e2e/tone.mjs check audio.wav 1000 2500
       - name: Show the engine log
         if: failure()
