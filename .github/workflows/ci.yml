@@ -117,6 +117,7 @@ jobs:
         run: |
           powershell -NoProfile -Command "Install-PackageProvider NuGet -Force -Scope CurrentUser | Out-Null; Install-Module AudioDeviceCmdlets -Force -Scope CurrentUser; Get-AudioDevice -List | Format-Table -AutoSize Index, Default, Type, Name; 'volume before: ' + (Get-AudioDevice -PlaybackVolume) + ' muted: ' + (Get-AudioDevice -PlaybackMute); Set-AudioDevice -PlaybackMute 0 | Out-Null; Set-AudioDevice -PlaybackVolume 100 | Out-Null; 'volume after: ' + (Get-AudioDevice -PlaybackVolume) + ' muted: ' + (Get-AudioDevice -PlaybackMute)"
           python -m pip install --quiet soundcard numpy
+          powershell -NoProfile -Command "foreach (\$root in 'HKLM:', 'HKCU:') { \$key = \"\$root\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\"; New-Item -Path \$key -Force | Out-Null; Set-ItemProperty -Path \$key -Name Value -Value Allow; New-Item -Path \"\$key\\NonPackaged\" -Force | Out-Null; Set-ItemProperty -Path \"\$key\\NonPackaged\" -Name Value -Value Allow }; Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone' | Select-Object Value"
           python tests/e2e/windows-audio-probe.py 6 &
           probe=$!
           sleep 2

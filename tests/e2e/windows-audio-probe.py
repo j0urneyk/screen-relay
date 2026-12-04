@@ -26,8 +26,12 @@ recorded = {}
 
 
 def record(name, source):
-    with source.recorder(samplerate=rate, channels=2) as recorder:
-        recorded[name] = recorder.record(numframes=int(rate * (seconds - 1)))
+    try:
+        with source.recorder(samplerate=rate, channels=2) as recorder:
+            recorded[name] = recorder.record(numframes=int(rate * (seconds - 1)))
+    except RuntimeError as error:
+        print(f"probe {name}: {error}", flush=True)
+        recorded[name] = np.zeros((0, 2), dtype=np.float32)
 
 
 def peak_dbfs(data):
